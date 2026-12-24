@@ -16,7 +16,7 @@ DIST = ROOT / "dist"
 EMBED = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
 EMBED_HASH = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
 MODULES = ("__init__", "actions", "agent", "analysis", "config", "files", "languages",
-           "logs", "server", "session", "structure")
+           "logs", "server", "session", "structure", "tools")
 
 
 def download(url, digest):

@@ -8,8 +8,7 @@ class ActionModel:
 
     async def ainvoke(self, messages, tools):
         names = [tool["name"] for tool in tools]
-        if any(message["role"] == "tool" for message in messages):
-            names.append("final_answer")
+        names.append("final_answer")
         schema = {
             "type": "object",
             "properties": {
@@ -22,8 +21,10 @@ class ActionModel:
         }
         instruction = (
             self.prefix + "conversation의 system 지시를 따른다. "
-            "tools 중 하나를 선택하고 name과 인자 객체를 JSON 문자열로 직렬화한 arguments를 반환한다. "
-            "이때 answer는 빈 문자열이다. 조회 후 결론을 낼 때는 name을 final_answer로, "
+            "조회가 필요하면 tools 중 하나를 선택하고 name과 인자 객체를 JSON 문자열로 직렬화한 arguments를 반환한다. "
+            "이때 answer는 빈 문자열이다. 일반 질문이나 기존 근거로 충분한 후속 질문은 첫 행동부터 바로 답할 수 있다. "
+            "프로젝트 구현은 최신 근거를 확인하고 변경되었거나 근거가 부족하면 다시 조회한다. "
+            "답변할 때는 name을 final_answer로, "
             "arguments를 '{}'로 설정하고 answer에 최종 답변을 작성한다.\n"
         )
         payload = {"conversation": messages, "tools": tools}

@@ -7,8 +7,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, patch
 
-from src.agent import DEFINITIONS, analyze, run_tool
+from src.agent import DEFINITIONS, SYSTEM, analyze, run_tool, run_turn
 from src.codex_adapter import CodexModel
+from src.server import ServerModel
+from src.session import Session, StepState, TurnState
 
 
 LOG = 'Traceback (most recent call last):\n  File "demo.py", line 2, in divide\nZeroDivisionError'
@@ -20,6 +22,10 @@ def call(name, /, **args):
     return {"name": name, "arguments": json.dumps(args), "answer": ""}
 
 
+def conversation(invocation):
+    return json.loads(invocation.args[0].split("\n", 1)[1])["conversation"]
+
+
 class AgentTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -28,6 +34,55 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.root.mkdir()
         (self.root / "demo.py").write_text(SOURCE, encoding="utf-8")
         self.model = CodexModel()
+        self.session = Session(self.root)
+
+    async def test_follow_up_uses_previous_read_and_answer_once(self):
+        read = call("read_file", path="demo.py")
+        follow_up = "방금 읽은 함수를 더 쉽게 설명해 줘"
+        self.model._execute = AsyncMock(side_effect=[read, FINAL, dict(FINAL, answer="10을 n으로 나눠")])
+        with redirect_stderr(StringIO()):
+            await run_turn(self.session, "divide 설명", self.model)
+            answer = await run_turn(self.session, follow_up, self.model)
+        self.assertEqual(answer, "10을 n으로 나눠")
+        first, second = self.session.turns
+        self.assertEqual([first.state, second.state], [TurnState.COMPLETED] * 2)
+        self.assertEqual([len(first.steps), len(second.steps)], [2, 1])
+        for step in first.steps + second.steps:
+            self.assertEqual(step.state, StepState.COMPLETED)
+        result = first.steps[0].result
+        self.assertEqual(result["lines"][1]["text"], "    return 10 / n")
+        self.assertEqual(conversation(self.model._execute.await_args_list[2]), [
+            {"role": "system", "content": SYSTEM},
+            {"role": "user", "content": "divide 설명"},
+            {"role": "assistant", "name": "read_file", "arguments": read["arguments"]},
+            {"role": "tool", "name": "read_file", "content": result},
+            {"role": "assistant", "content": FINAL["answer"]},
+            {"role": "user", "content": follow_up},
+        ])
+
+    async def test_fresh_session_can_answer_immediately(self):
+        for model in (self.model, ServerModel("llm", "only")):
+            model._execute = AsyncMock(return_value=dict(FINAL, answer="안녕"))
+            await run_turn(self.session, "이전 요청", model)
+            self.assertEqual(await analyze(self.root, "안녕", model), "안녕")
+            self.assertEqual(conversation(model._execute.await_args), [
+                {"role": "system", "content": SYSTEM}, {"role": "user", "content": "안녕"},
+            ])
+            self.assertIn("final_answer", model._execute.await_args.args[1]["properties"]["name"]["enum"])
+
+    async def test_failed_inference_allows_next_request(self):
+        self.model._execute = AsyncMock(side_effect=[call("shell"), FINAL])
+        with patch("src.agent.run_tool") as tool, self.assertRaises(RuntimeError):
+            await run_turn(self.session, "실패", self.model)
+        tool.assert_not_called()
+        failed, = self.session.turns
+        self.assertEqual(failed.state, TurnState.FAILED)
+        self.assertEqual(failed.steps[0].state, StepState.FAILED)
+        self.assertIsNone(failed.active_step)
+        self.assertIsNone(self.session.active_turn)
+        self.assertEqual(await run_turn(self.session, "다음", self.model), FINAL["answer"])
+        self.assertEqual([m["role"] for m in conversation(self.model._execute.await_args)],
+                         ["system", "user", "user"])
 
     async def test_eight_tools_feed_real_results_back_to_codex(self):
         calls = [
@@ -41,7 +96,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             answer = await analyze(self.root, LOG, self.model)
         self.assertEqual(answer, FINAL["answer"])
         first, *_, last = self.model._execute.await_args_list
-        self.assertEqual(first.args[1]["properties"]["name"]["enum"], [c["name"] for c in calls])
+        self.assertEqual(first.args[1]["properties"]["name"]["enum"], [c["name"] for c in calls + [FINAL]])
         payload = json.loads(last.args[0].split("\n", 1)[1])
         for tool in payload["tools"]:
             self.assertNotIn("root", tool["parameters"]["properties"])
@@ -56,14 +111,24 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(self.root.iterdir()), [self.root / "demo.py"])
 
     async def test_bad_arguments_can_be_corrected_and_repeat_only_warns(self):
-        read = call("read_file", path="demo.py")
-        self.model._execute = AsyncMock(side_effect=[dict(read, arguments="{"), read, read, FINAL])
+        read = call("read_file", path="demo.py", start_line=1, end_line=1)
+        reordered = dict(read, arguments='{"end_line":1,"start_line":1,"path":"demo.py"}')
+        self.model._execute = AsyncMock(side_effect=[
+            dict(read, arguments="{"), read, reordered, reordered, FINAL, read, FINAL,
+        ])
         with redirect_stderr(StringIO()):
-            await analyze(self.root, LOG, self.model)
-        prompt = self.model._execute.await_args_list[-1].args[0]
-        messages = json.loads(prompt.split("\n", 1)[1])["conversation"]
+            await run_turn(self.session, LOG, self.model)
+            await run_turn(self.session, "재조회", self.model)
+        failed = self.session.turns[0].steps[0]
+        self.assertEqual(failed.state, StepState.FAILED)
+        messages = conversation(self.model._execute.await_args_list[4])
+        self.assertEqual(messages[3]["content"], json.loads(json.dumps(failed.result)))
+        self.assertFalse(any("warning" in m for m in conversation(self.model._execute.await_args)))
         self.assertIn("error", messages[3]["content"])
-        self.assertNotIn("warning", messages[-3])
+        self.assertNotIn("error", messages[-5]["content"])
+        self.assertEqual(messages[-5]["content"], messages[-3]["content"])
+        self.assertNotIn("warning", messages[-5])
+        self.assertIn("warning", messages[-3])
         self.assertIn("warning", messages[-1])
 
     def test_project_scope_and_strict_arguments(self):
@@ -97,7 +162,8 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run_tool(self.root, "search_text", '{"query":"SECRET"}')["items"], [])
 
     async def test_untrusted_model_output(self):
-        for action in (FINAL, call("shell"), dict(FINAL, name="read_file"), []):
+        for action in (dict(FINAL, answer=" "), dict(FINAL, arguments="[]"), call("shell"),
+                       dict(FINAL, name="read_file"), []):
             with self.subTest(action=action), self.assertRaises(RuntimeError):
                 self.model._execute = AsyncMock(return_value=action)
                 await analyze(self.root, LOG, self.model)
