@@ -1,10 +1,12 @@
 import json
 import sys
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+from src.actions import parse_question
 from src.config import MAX_LOG_CHARS, MAX_PAGE_ITEMS, MAX_READ_LINES
 from src.files import resolve_project_path
-from src.session import Session
+from src.session import Session, StepState
 from src.tools import DEFINITIONS, run_tool
 
 
@@ -23,6 +25,13 @@ def _tool_messages(name, arguments, result):
     )
 
 
+def _question_messages(question, reply):
+    return (
+        {"role": "assistant", "content": question},
+        {"role": "user", "content": reply},
+    )
+
+
 def _history(session):
     messages = [{"role": "system", "content": SYSTEM}]
     for turn in session.turns:
@@ -31,6 +40,8 @@ def _history(session):
             result = step.result
             if step.action and isinstance(result, dict):
                 messages.extend(_tool_messages(*step.action, result))
+            elif step.action and step.action[0] == "ask_user" and step.state == StepState.COMPLETED:
+                messages.extend(_question_messages(parse_question(step.action[1]), result))
         if turn.final_answer is not None:
             messages.append({"role": "assistant", "content": turn.final_answer})
     return messages
@@ -40,7 +51,8 @@ async def analyze(root: Path, request: str, model) -> str:
     return await run_turn(Session(root), request, model)
 
 
-async def run_turn(session: Session, request: str, model) -> str:
+async def run_turn(session: Session, request: str, model,
+                   ask_user: Callable[[str], Awaitable[str]] | None = None) -> str:
     root = resolve_project_path(session.project, ".")
     if not request.strip() or len(request) > MAX_LOG_CHARS:
         raise ValueError(f"질문이나 오류 로그를 1~{MAX_LOG_CHARS}자로 입력하세요.")
@@ -58,6 +70,16 @@ async def run_turn(session: Session, request: str, model) -> str:
             if name == "final_answer":
                 step.complete(action["answer"])
                 return turn.final_answer
+            if name == "ask_user":
+                question = parse_question(arguments)
+                if ask_user is None:
+                    raise RuntimeError(f"추가 답변이 필요합니다. 요청에 답변을 포함해 다시 시도하세요. {question}")
+                reply = await ask_user(question)
+                if not isinstance(reply, str) or not reply.strip():
+                    raise ValueError("사용자 답변이 비어 있거나 형식이 올바르지 않습니다.")
+                turn.add_input(reply)
+                messages.extend(_question_messages(question, reply))
+                continue
 
             print(f"[KCS] {name}", file=sys.stderr, flush=True)
             result = run_tool(root, name, arguments)
