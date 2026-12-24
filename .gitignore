@@ -1,0 +1,12 @@
+.idea/
+.DS_Store
+node_modules/
+.wrangler/
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+.venv
+/dist/
+__pycache__/

@@ -1,0 +1,106 @@
+"""Excel Harness의 CodexModel을 읽기 전용 도구 선택과 최종 답변에 맞게 이식했다."""
+
+import asyncio
+import json
+import re
+import tempfile
+from pathlib import Path
+
+from src.actions import ActionModel
+
+
+def cli_failure(stderr):
+    # CLI 원문에는 인증정보·입력 데이터가 섞일 수 있어 고정된 분류와 안내만 남긴다.
+    diagnostic = stderr.decode("utf-8", errors="replace").lower()
+    for reason, pattern, message in (
+        ("authentication", r"\b(?:401|403)\b|authentication|unauthorized|unauthenticated|not logged in|invalid[_ ]api[_ ]key",
+         "AI 실행기 인증에 실패했어. 로그인 상태와 사용 권한을 확인해 줘."),
+        ("usage_limit", r"\b429\b|quota|usage[_ ]limit|rate[_ -]?limit",
+         "AI 실행기 사용 한도를 초과했어. 사용량과 재개 가능 시간을 확인해 줘."),
+        ("connection", r"connection (?:refused|reset)|could not resolve|failed to connect|dns error|error sending request",
+         "AI 실행기 연결에 실패했어. 네트워크와 서비스 연결 상태를 확인해 줘."),
+    ):
+        if re.search(pattern, diagnostic):
+            return reason, message
+    return "execution", "AI 실행기가 요청을 처리하지 못했어. 실행기의 연결·인증·사용 한도를 확인해 줘."
+
+
+class CodexModel(ActionModel):
+    prefix = "Codex 자체 도구·셸·검색·파일을 사용하지 않는다. "
+
+    def __init__(self, model=None, timeout_seconds=120, reasoning_effort=None):
+        self.model = model
+        self.timeout_seconds = timeout_seconds
+        self.reasoning_effort = reasoning_effort
+
+    async def _execute(self, prompt, schema):
+        # 요청마다 독립된 임시 폴더를 사용합니다.
+        with tempfile.TemporaryDirectory(prefix="kcs-codex-") as directory:
+            workdir = Path(directory)
+            schema_path = workdir / "schema.json"
+            output_path = workdir / "answer.json"
+
+            schema_path.write_text(
+                json.dumps(schema),
+                encoding="utf-8",
+            )
+
+            process = await asyncio.create_subprocess_exec(
+                "codex",
+                "exec",
+                *(["--model", self.model] if self.model else []),
+                *(["-c", f'model_reasoning_effort="{self.reasoning_effort}"']
+                  if self.reasoning_effort is not None else []),
+                "--ignore-user-config",
+                "--disable", "shell_tool",
+                "--disable", "apps",
+                "--disable", "plugins",
+                "--disable", "hooks",
+                "--disable", "multi_agent",
+                "--disable", "browser_use",
+                "--disable", "computer_use",
+                "-c", 'web_search="disabled"',
+                "-c", 'approval_policy="never"',
+                "--json",
+                "--skip-git-repo-check",
+                "--ephemeral",
+                "--sandbox", "read-only",
+                "--output-schema", str(schema_path),
+                "--output-last-message", str(output_path),
+                "-",
+                cwd=workdir,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+
+            try:
+                events, stderr = await asyncio.wait_for(
+                    process.communicate(prompt.encode("utf-8")),
+                    timeout=self.timeout_seconds,
+                )
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                if process.returncode is None:
+                    process.kill()
+                await process.communicate()
+                raise
+
+            if process.returncode != 0:
+                _, message = cli_failure(stderr + events)
+                raise RuntimeError(message)
+
+            try:
+                completed = False
+                for line in events.splitlines():
+                    event = json.loads(line)
+                    if event["type"] == "turn.completed":
+                        completed = True
+                    elif event["type"].startswith("item."):
+                        kind = event["item"]["type"]
+                        if kind not in {"agent_message", "reasoning"}:
+                            raise RuntimeError("Codex 자체 도구 사용이 감지되어 응답을 거부했습니다.")
+                if not completed:
+                    raise RuntimeError("Codex 실행 완료를 확인할 수 없습니다.")
+                return json.loads(output_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                raise RuntimeError("Codex의 실행 기록이나 응답 형식이 올바르지 않습니다.") from error

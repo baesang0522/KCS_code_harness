@@ -1,0 +1,29 @@
+[project]
+name = "kcs-code-harness"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "baesang", email = "baesang0522@gmail.com" }
+]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "langchain>=1.4.7",
+    "langchain-core>=1.7.0",
+    "langgraph>=1.2.17",
+    "pydantic>=2.14.1",
+    "pyyaml>=6.0.3",
+    "tree-sitter>=0.26.0",
+    "tree-sitter-java>=0.23.5",
+]
+
+[project.scripts]
+kcs-code-harness = "src.__main__:main"
+
+[tool.uv.build-backend]
+module-root = ""
+module-name = "src"
+
+[build-system]
+requires = ["uv_build>=0.12.6,<0.13.0"]
+build-backend = "uv_build"
