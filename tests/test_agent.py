@@ -22,6 +22,9 @@ def call(name, /, **args):
     return {"name": name, "arguments": json.dumps(args), "answer": ""}
 
 
+ASK = call("ask_user", question="어느 파일?")
+
+
 def conversation(invocation):
     return json.loads(invocation.args[0].split("\n", 1)[1])["conversation"]
 
@@ -35,6 +38,95 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         (self.root / "demo.py").write_text(SOURCE, encoding="utf-8")
         self.model = CodexModel()
         self.session = Session(self.root)
+
+    async def test_ask_waits_then_reads_in_same_turn(self):
+        read = call("read_file", path="demo.py")
+        for model in (self.model, ServerModel("llm", "only")):
+            session = Session(self.root)
+            model._execute = AsyncMock(side_effect=[ASK, read, FINAL])
+            reply = asyncio.get_running_loop().create_future()
+
+            async def answer(question):
+                return await reply
+
+            ask = AsyncMock(side_effect=answer)
+            with patch("src.agent.run_tool", wraps=run_tool) as tool, redirect_stderr(StringIO()):
+                task = asyncio.create_task(run_turn(session, "설명", model, ask))
+                await asyncio.sleep(0)
+                turn, = session.turns
+                self.assertEqual(turn.waiting, StepState.WAITING_USER)
+                ask.assert_awaited_once_with("어느 파일?")
+                await asyncio.sleep(0)
+                self.assertEqual(model._execute.await_count, 1)
+                tool.assert_not_called()
+                reply.set_result("demo.py")
+                self.assertEqual(await task, FINAL["answer"])
+                tool.assert_called_once_with(self.root, "read_file", read["arguments"])
+            self.assertIn("ask_user", model._execute.await_args_list[0].args[1]["properties"]["name"]["enum"])
+            self.assertEqual(session.turns, (turn,))
+            self.assertEqual(turn.state, TurnState.COMPLETED)
+            self.assertEqual([s.state for s in turn.steps], [StepState.COMPLETED] * 3)
+            self.assertEqual(turn.steps[0].result, "demo.py")
+            self.assertEqual(turn.inputs, ())
+            self.assertEqual(conversation(model._execute.await_args_list[1]), [
+                {"role": "system", "content": SYSTEM}, {"role": "user", "content": "설명"},
+                {"role": "assistant", "content": "어느 파일?"}, {"role": "user", "content": "demo.py"},
+            ])
+
+    async def test_questions_after_read_and_follow_up_are_session_local(self):
+        read = call("read_file", path="demo.py")
+        self.model._execute = AsyncMock(side_effect=[
+            read, ASK, call("ask_user", question="어느 함수?"), FINAL, FINAL, FINAL,
+        ])
+        ask = AsyncMock(side_effect=["demo.py", "divide"])
+        with redirect_stderr(StringIO()):
+            await run_turn(self.session, "설명", self.model, ask)
+        self.assertEqual([c.args for c in ask.await_args_list], [("어느 파일?",), ("어느 함수?",)])
+        turn, = self.session.turns
+        self.assertEqual([s.state for s in turn.steps], [StepState.COMPLETED] * 4)
+        expected = [
+            {"role": "system", "content": SYSTEM}, {"role": "user", "content": "설명"},
+            {"role": "assistant", "name": "read_file", "arguments": read["arguments"]},
+            {"role": "tool", "name": "read_file", "content": turn.steps[0].result},
+            {"role": "assistant", "content": "어느 파일?"}, {"role": "user", "content": "demo.py"},
+            {"role": "assistant", "content": "어느 함수?"}, {"role": "user", "content": "divide"},
+        ]
+        self.assertEqual(conversation(self.model._execute.await_args_list[2]), expected[:-2])
+        self.assertEqual(conversation(self.model._execute.await_args), expected)
+        await run_turn(self.session, "다시", self.model)
+        self.assertEqual(conversation(self.model._execute.await_args), expected + [
+            {"role": "assistant", "content": FINAL["answer"]}, {"role": "user", "content": "다시"},
+        ])
+        await analyze(self.root, "새 요청", self.model)
+        self.assertEqual(conversation(self.model._execute.await_args), [
+            {"role": "system", "content": SYSTEM}, {"role": "user", "content": "새 요청"},
+        ])
+
+    async def test_invalid_questions_never_reach_caller(self):
+        for action in (dict(ASK, arguments="{"), dict(ASK, arguments="[]"), call("ask_user"),
+                       call("ask_user", question=" "), call("ask_user", question=1),
+                       call("ask_user", question="파일?", extra=True), dict(ASK, answer="답")):
+            ask = AsyncMock()
+            self.model._execute = AsyncMock(return_value=action)
+            with self.subTest(action=action), patch("src.agent.run_tool") as tool:
+                with self.assertRaises(RuntimeError):
+                    await run_turn(self.session, "설명", self.model, ask)
+                ask.assert_not_called()
+                tool.assert_not_called()
+                self.assertEqual(self.session.turns[-1].state, TurnState.FAILED)
+
+    async def test_missing_reply_does_not_become_history(self):
+        self.model._execute = AsyncMock(side_effect=[ASK, ASK, FINAL])
+        with self.assertRaisesRegex(RuntimeError, "추가 답변"):
+            await analyze(self.root, "설명", self.model)
+        with self.assertRaises(ValueError):
+            await run_turn(self.session, "설명", self.model, AsyncMock(return_value=" "))
+        self.assertEqual(self.session.turns[0].state, TurnState.FAILED)
+        await run_turn(self.session, "다시", self.model)
+        self.assertEqual(conversation(self.model._execute.await_args), [
+            {"role": "system", "content": SYSTEM}, {"role": "user", "content": "설명"},
+            {"role": "user", "content": "다시"},
+        ])
 
     async def test_follow_up_uses_previous_read_and_answer_once(self):
         read = call("read_file", path="demo.py")
@@ -96,7 +188,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             answer = await analyze(self.root, LOG, self.model)
         self.assertEqual(answer, FINAL["answer"])
         first, *_, last = self.model._execute.await_args_list
-        self.assertEqual(first.args[1]["properties"]["name"]["enum"], [c["name"] for c in calls + [FINAL]])
+        self.assertEqual(first.args[1]["properties"]["name"]["enum"], [c["name"] for c in calls + [ASK, FINAL]])
         payload = json.loads(last.args[0].split("\n", 1)[1])
         for tool in payload["tools"]:
             self.assertNotIn("root", tool["parameters"]["properties"])
