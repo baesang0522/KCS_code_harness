@@ -235,6 +235,6 @@ class Step:
         if final:
             self._turn._state = TurnState.COMPLETED
 
-    def fail(self, error: str):
+    def fail(self, error: dict | str):
         self._require(StepState.PREPARING, StepState.INFERRING, StepState.EXECUTING)
         self._finish(StepState.FAILED, error)
