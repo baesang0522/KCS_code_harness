@@ -111,18 +111,24 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(self.root.iterdir()), [self.root / "demo.py"])
 
     async def test_bad_arguments_can_be_corrected_and_repeat_only_warns(self):
-        read = call("read_file", path="demo.py")
-        self.model._execute = AsyncMock(side_effect=[dict(read, arguments="{"), read, read, FINAL, read, FINAL])
+        read = call("read_file", path="demo.py", start_line=1, end_line=1)
+        reordered = dict(read, arguments='{"end_line":1,"start_line":1,"path":"demo.py"}')
+        self.model._execute = AsyncMock(side_effect=[
+            dict(read, arguments="{"), read, reordered, reordered, FINAL, read, FINAL,
+        ])
         with redirect_stderr(StringIO()):
             await run_turn(self.session, LOG, self.model)
             await run_turn(self.session, "재조회", self.model)
         failed = self.session.turns[0].steps[0]
         self.assertEqual(failed.state, StepState.FAILED)
-        messages = conversation(self.model._execute.await_args_list[3])
+        messages = conversation(self.model._execute.await_args_list[4])
         self.assertEqual(messages[3]["content"], json.loads(json.dumps(failed.result)))
         self.assertFalse(any("warning" in m for m in conversation(self.model._execute.await_args)))
         self.assertIn("error", messages[3]["content"])
-        self.assertNotIn("warning", messages[-3])
+        self.assertNotIn("error", messages[-5]["content"])
+        self.assertEqual(messages[-5]["content"], messages[-3]["content"])
+        self.assertNotIn("warning", messages[-5])
+        self.assertIn("warning", messages[-3])
         self.assertIn("warning", messages[-1])
 
     def test_project_scope_and_strict_arguments(self):

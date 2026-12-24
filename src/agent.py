@@ -66,7 +66,11 @@ async def run_turn(session: Session, request: str, model) -> str:
             else:
                 step.complete(result)
             call, response = _tool_messages(name, arguments, result)
-            key = json.dumps([call, result], sort_keys=True, ensure_ascii=False)
+            try:
+                args = json.loads(arguments)
+            except (ValueError, RecursionError):
+                args = arguments
+            key = json.dumps([name, args, result], sort_keys=True, ensure_ascii=False)
             if turn.repeated(key):
                 response["warning"] = "같은 요청과 결과가 반복됐습니다. 다른 접근을 검토하세요."
             messages.extend([call, response])
