@@ -10,11 +10,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, patch
 
-from src.agent import SYSTEM, analyze, run_turn
+from src.agent import analyze, run_turn
 from src.config import MAX_PAGE_ITEMS, MAX_READ_LINES
 from src.harness.session import Session, StepState, TurnState
 from src.models.codex_adapter import CodexModel
 from src.models.server import ServerModel
+from src.prompts import SYSTEM
 from src.tools.registry import DEFINITIONS, run_tool
 
 
@@ -50,14 +51,16 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             session = Session(self.root)
             model._execute = AsyncMock(side_effect=[ASK, read, FINAL])
             reply = asyncio.get_running_loop().create_future()
+            asked = asyncio.Event()
 
             async def answer(question):
+                asked.set()
                 return await reply
 
             ask = AsyncMock(side_effect=answer)
-            with patch("src.agent.run_tool", wraps=run_tool) as tool, redirect_stderr(StringIO()):
+            with patch("src.graph.nodes.run_tool", wraps=run_tool) as tool, redirect_stderr(StringIO()):
                 task = asyncio.create_task(run_turn(session, "설명", model, ask))
-                await asyncio.sleep(0)
+                await asyncio.wait_for(asked.wait(), 1)
                 turn, = session.turns
                 self.assertEqual(turn.waiting, StepState.WAITING_USER)
                 ask.assert_awaited_once_with("어느 파일?")
@@ -113,7 +116,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                        call("ask_user", question="파일?", extra=True), dict(ASK, answer="답")):
             ask = AsyncMock()
             self.model._execute = AsyncMock(return_value=action)
-            with self.subTest(action=action), patch("src.agent.run_tool") as tool:
+            with self.subTest(action=action), patch("src.graph.nodes.run_tool") as tool:
                 with self.assertRaises(RuntimeError):
                     await run_turn(self.session, "설명", self.model, ask)
                 self.assertEqual(self.model._execute.await_count, 3)
@@ -179,7 +182,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_inference_allows_next_request(self):
         self.model._execute = AsyncMock(side_effect=[call("shell")] * 3 + [FINAL])
-        with patch("src.agent.run_tool") as tool, self.assertRaises(RuntimeError):
+        with patch("src.graph.nodes.run_tool") as tool, self.assertRaises(RuntimeError):
             await run_turn(self.session, "실패", self.model)
         tool.assert_not_called()
         self.assertEqual(self.model._execute.await_count, 3)
@@ -242,6 +245,24 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("warning", messages[-3])
         self.assertIn("warning", messages[-1])
 
+    async def test_long_turn_resumes_at_step_boundaries(self):
+        reads = [call("read_file", path="demo.py", start_line=n) for n in range(1, 15)]
+        self.model._execute = AsyncMock(side_effect=[*reads[:7], ASK, *reads[7:], FINAL])
+        ask = AsyncMock(return_value="demo.py")
+        with patch("src.graph.builder.RECURSION_LIMIT", 3), patch("src.graph.nodes.run_tool", wraps=run_tool) as tool:
+            self.assertEqual(await run_turn(self.session, LOG, self.model, ask), FINAL["answer"])
+        turn, = self.session.turns
+        self.assertEqual([s.number for s in turn.steps], list(range(1, 17)))
+        self.assertEqual([s.action[0] for s in turn.steps], ["read_file"] * 7 + ["ask_user"]
+                         + ["read_file"] * 7 + ["final_answer"])
+        self.assertEqual([c.args[2] for c in tool.call_args_list], [r["arguments"] for r in reads])
+        ask.assert_awaited_once_with("어느 파일?")
+        self.assertEqual(self.model._execute.await_count, 16)
+        messages = conversation(self.model._execute.await_args)
+        self.assertEqual([m["content"] for m in messages if m["role"] == "user"], [LOG, "demo.py"])
+        self.assertEqual([m["content"] for m in messages if m["role"] == "tool"],
+                         [s.result for s in turn.steps if s.action[0] == "read_file"])
+
     def test_project_scope_and_strict_arguments(self):
         (self.root / ".secret.py").write_text("SECRET")
         (self.root.parent / "outside.py").write_text("SECRET")
@@ -286,8 +307,8 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.model._execute = AsyncMock(side_effect=[
             read, {}, TimeoutError(), dict(FINAL, answer=""), *[ConnectionResetError()] * 4, FINAL, FINAL,
         ])
-        with patch("src.agent.CONNECTION_DELAYS", (0,) * 5), redirect_stderr(StringIO()), \
-                patch("src.agent.run_tool", wraps=run_tool) as tool:
+        with patch("src.graph.nodes.CONNECTION_DELAYS", (0,) * 5), redirect_stderr(StringIO()), \
+                patch("src.graph.nodes.run_tool", wraps=run_tool) as tool:
             self.assertEqual(await run_turn(self.session, "설명", self.model), FINAL["answer"])
             tool.assert_called_once_with(self.root, "read_file", read["arguments"])
         first, second = self.session.turns[0].steps
@@ -313,15 +334,15 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(turn.active_step.connection_retries, count - 1)
 
         for choice in ("retry", "cancel", "input", "retry_then_input", "retry_then_cancel"):
-            with self.subTest(choice=choice), patch("src.agent.CONNECTION_DELAYS", (0,) * 5), \
+            with self.subTest(choice=choice), patch("src.graph.nodes.CONNECTION_DELAYS", (0,) * 5), \
                     redirect_stderr(StringIO()):
                 failures = 7 if choice == "retry" else 6
                 self.model._execute = AsyncMock(side_effect=[TimeoutError()] * failures + [FINAL])
                 task = asyncio.create_task(run_turn(self.session, "설명", self.model))
                 await asyncio.sleep(0)
                 turn = self.session.active_turn
-                step, = turn.steps
                 await check_wait(turn, 6)
+                step, = turn.steps
                 if choice.startswith("retry"):
                     step.retry_connection()
                 if choice == "retry":
@@ -349,10 +370,12 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_interrupt_automatic_retry(self):
         for cancel in (True, False):
-            with self.subTest(cancel=cancel), patch("src.agent.CONNECTION_DELAYS", (60,)):
+            with self.subTest(cancel=cancel), patch("src.graph.nodes.CONNECTION_DELAYS", (60,)):
                 self.model._execute = AsyncMock(side_effect=[ConnectionError(), FINAL])
                 task = asyncio.create_task(run_turn(self.session, "설명", self.model))
-                await asyncio.sleep(0)
+                async with asyncio.timeout(1):
+                    while not self.model._execute.await_count:
+                        await asyncio.sleep(0)
                 turn = self.session.active_turn
                 step, = turn.steps
                 if cancel:
@@ -368,6 +391,28 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(conversation(self.model._execute.await_args)[-1]["content"], "변경")
                 self.assertEqual(step.connection_retries, 0)
 
+    async def test_manual_retry_keeps_format_feedback_on_same_step(self):
+        self.model._execute = AsyncMock(side_effect=[{}, TimeoutError(), ASK, FINAL])
+        ask = AsyncMock(return_value="demo.py")
+
+        def retry(message):
+            self.assertIn("수동 재시도", message)
+            self.session.active_turn.active_step.retry_connection()
+
+        with patch("src.graph.nodes.CONNECTION_DELAYS", ()), patch("src.graph.builder.RECURSION_LIMIT", 3):
+            answer = await run_turn(self.session, "분석", self.model, ask, progress=retry)
+        self.assertEqual(answer, FINAL["answer"])
+        first, last = self.session.turns[0].steps
+        self.assertEqual((first.format_retries, first.connection_retries, first.result), (1, 1, "demo.py"))
+        self.assertEqual((last.format_retries, last.connection_retries), (0, 0))
+        prompts = [conversation(c) for c in self.model._execute.await_args_list]
+        self.assertIn("잘못된 응답", prompts[1][-1]["content"])
+        self.assertEqual(prompts[1], prompts[2])
+        self.assertEqual(prompts[3], prompts[0] + [
+            {"role": "assistant", "content": "어느 파일?"}, {"role": "user", "content": "demo.py"},
+        ])
+        ask.assert_awaited_once_with("어느 파일?")
+
     async def test_server_response_and_transport_errors(self):
         model = ServerModel("llm", "only")
         good = json.dumps({"choices": [{"message": {"content": json.dumps(FINAL)}}]}).encode()
@@ -376,7 +421,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                         b"", b"{", b'{"choices":[]}',
                         b'{"choices":[{"message":{"content":"{"}}]}'):
             with self.subTest(failure=failure), patch("src.models.server.HTTPConnection") as client, \
-                    patch("src.models.server.os.getenv", return_value=None), patch("src.agent.CONNECTION_DELAYS", (0,) * 5):
+                    patch("src.models.server.os.getenv", return_value=None), patch("src.graph.nodes.CONNECTION_DELAYS", (0,) * 5):
                 status = failure if isinstance(failure, int) else 200
                 first = failure if isinstance(failure, Exception) else Mock(status=status, read=Mock(return_value=failure))
                 client.return_value.getresponse.side_effect = [first, Mock(status=200, read=Mock(return_value=good))]
@@ -426,7 +471,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             (ssl.SSLCertVerificationError(), "SSLCertVerificationError"),
         ):
             with self.subTest(failure=failure), patch("src.models.server.HTTPSConnection") as client, \
-                    patch("src.models.server.os.getenv", return_value=None), patch("src.agent.CONNECTION_DELAYS", (0,) * 5):
+                    patch("src.models.server.os.getenv", return_value=None), patch("src.graph.nodes.CONNECTION_DELAYS", (0,) * 5):
                 first = Mock(status=429, read=Mock(return_value=failure)) if isinstance(failure, bytes) else failure
                 client.return_value.getresponse.side_effect = [first, Mock(status=200, read=Mock(return_value=good))]
                 await self.check_model_failure(model, reason)
@@ -453,7 +498,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(events=events, stderr=stderr), \
                     patch("src.models.codex_adapter.asyncio.create_subprocess_exec", side_effect=start) as cli, \
-                    patch("src.agent.CONNECTION_DELAYS", (0,) * 5):
+                    patch("src.graph.nodes.CONNECTION_DELAYS", (0,) * 5):
                 await self.check_model_failure(self.model, reason)
                 self.assertEqual(cli.await_count, 1 if reason else 2)
 
@@ -469,7 +514,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             return Mock(returncode=0, communicate=AsyncMock(return_value=(completed, b"")))
 
         with patch("src.models.codex_adapter.asyncio.create_subprocess_exec", side_effect=start) as cli, \
-                patch("src.agent.CONNECTION_DELAYS", (0,) * 5):
+                patch("src.graph.nodes.CONNECTION_DELAYS", (0,) * 5):
             self.assertEqual(await run_turn(self.session, "분석", self.model), FINAL["answer"])
             self.assertEqual(cli.await_count, 6)
         step, = self.session.turns[0].steps

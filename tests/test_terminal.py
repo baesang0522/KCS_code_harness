@@ -39,7 +39,7 @@ class TerminalTests(unittest.TestCase):
 
     def test_single_request_fails_without_waiting_for_answer_or_retry(self):
         with patch.object(sys, "argv", ["kcs", ".", "질문"]), patch("builtins.input") as read, \
-                patch("src.agent.CONNECTION_DELAYS", (0,) * 5), \
+                patch("src.graph.nodes.CONNECTION_DELAYS", (0,) * 5), \
                 patch("src.harness.session.Step.wait_connection", side_effect=AssertionError) as wait:
             self.model.side_effect = [ASK] + [TimeoutError()] * 6
             for reason in ("대상?", "시간이 초과"):
@@ -86,12 +86,15 @@ class TerminalTests(unittest.TestCase):
 
     def test_instructions_discard_stale_call_and_cancel_stops_late_tool(self):
         release = threading.Event()
+        started = threading.Event()
 
         async def infer(*args):
             if self.model.await_count == 1:
+                started.set()
                 await asyncio.to_thread(release.wait, 2)
                 return READ
             if self.model.await_count == 3:
+                started.set()
                 try:
                     await asyncio.Future()
                 except asyncio.CancelledError:
@@ -100,19 +103,22 @@ class TerminalTests(unittest.TestCase):
 
         def lines(expect):
             yield "분석"
+            self.assertTrue(started.wait(2))
+            started.clear()
             yield "파일만"
             yield "짧게"
             release.set()
             expect("완료")
             self.assertEqual(self.history(), ["분석", "파일만", "짧게"])
             yield "중단 대상"
+            self.assertTrue(started.wait(2))
             yield "/cancel"
             yield "새 요청"
             expect("완료")
             yield "/exit"
 
         self.model.side_effect = infer
-        with patch("src.agent.run_tool") as tool:
+        with patch("src.graph.nodes.run_tool") as tool:
             self.dialogue(lines)
             tool.assert_not_called()
         self.assertEqual(self.model.await_count, 4)
@@ -138,7 +144,7 @@ class TerminalTests(unittest.TestCase):
             expect("완료")
             raise EOFError
 
-        with patch("src.agent.CONNECTION_DELAYS", ()):
+        with patch("src.graph.nodes.CONNECTION_DELAYS", ()):
             self.dialogue(lines)
         self.assertEqual(self.model.await_count, 5)
         self.assertEqual(self.history(), ["재시도", "완료", "대기", "실패", "복구"])

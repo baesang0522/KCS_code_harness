@@ -31,6 +31,11 @@ class WindowsSetupTests(unittest.TestCase):
         root = self.config.parent
         with ZipFile(root / "empty.zip", "w"), ZipFile(root / "pyyaml.zip", "w") as wheel:
             wheel.writestr("yaml/__init__.py", "")
+        with ZipFile(root / "graph.zip", "w") as wheel:
+            wheel.writestr("langgraph/graph/__init__.py", "")
+        with ZipFile(root / "pointer.zip", "w") as wheel:
+            wheel.writestr("jsonpointer.py", "")
+            wheel.writestr("jsonpointer.data/scripts/jsonpointer", "")
 
         script = """
 import sys
@@ -38,6 +43,10 @@ from pathlib import Path
 from scripts import build_windows
 
 def download(url, digest):
+    if "/langgraph-" in url:
+        return build_windows.DIST / "graph.zip"
+    if "/jsonpointer-" in url:
+        return build_windows.DIST / "pointer.zip"
     return build_windows.DIST / ("pyyaml.zip" if "/pyyaml-" in url else "empty.zip")
 
 build_windows.DIST = Path(sys.argv[1])
@@ -47,16 +56,47 @@ build_windows.build("https://llm.intra")
         subprocess.run([sys.executable, "-E", "-S", "-B", "-c", script, str(root)],
                        cwd=build_windows.ROOT, check=True, stdout=subprocess.DEVNULL)
         setup = """
+import asyncio
+import json
 from unittest.mock import patch
 import launch
 
 with patch("src.models.server.list_models", return_value=["only"]):
     launch.main()
+
+from src.agent import run_turn
+from src.harness.session import Session
+from src.models.server import ServerModel
+
+async def reply(question):
+    assert question == "대상?"
+    return "demo.py"
+
+async def conversation():
+    model = ServerModel("https://llm.intra", "only")
+    session = Session(launch.ROOT)
+    assert await run_turn(session, "분석", model, reply) == "완료"
+    assert await run_turn(session, "후속", model, reply) == "다음"
+    assert [step.result for step in session.turns[0].steps] == ["demo.py", "완료"]
+
+answers = [
+    {"name": "ask_user", "arguments": json.dumps({"question": "대상?"}), "answer": ""},
+    {"name": "final_answer", "arguments": "{}", "answer": "완료"},
+    {"name": "final_answer", "arguments": "{}", "answer": "다음"},
+]
+responses = [{"choices": [{"message": {"content": json.dumps(a)}}]} for a in answers]
+with patch("src.models.server._request", side_effect=responses) as server:
+    asyncio.run(conversation())
+    assert server.call_count == 3
+    assert "demo.py" in server.call_args.args[2]["messages"][0]["content"]
 """
         for variant in ("existing-python", "embedded"):
             with self.subTest(variant=variant), ZipFile(root / f"KCS-win-x64-{variant}.zip") as archive:
                 self.assertEqual(json.loads(archive.read("KCS/server.json")), {"server": "https://llm.intra/v1"})
                 self.assertIn("KCS/vendor/yaml/__init__.py", archive.namelist())
+                self.assertIn("KCS/vendor/langgraph/graph/__init__.py", archive.namelist())
+                self.assertIn("KCS/vendor/jsonpointer.py", archive.namelist())
+                self.assertNotIn("KCS/vendor/jsonpointer.data/scripts/jsonpointer", archive.namelist())
                 self.assertNotIn("KCS/src/models/codex_adapter.py", archive.namelist())
                 self.assertNotIn("KCS/src/session.py", archive.namelist())
                 for name in ("__init__.py", "session.py"):
@@ -65,7 +105,7 @@ with patch("src.models.server.list_models", return_value=["only"]):
                 for name in ("__init__.py", "system.yml", "actions.yml", "codex.yml"):
                     self.assertEqual(archive.read(f"KCS/src/prompts/{name}"),
                                      (build_windows.ROOT / "src" / "prompts" / name).read_bytes())
-                # 빈 테스트 wheel 대신 현재 Python에 설치된 파서를 사용한다.
+                # 빈 테스트 wheel 대신 현재 Python에 설치된 실행 의존성을 사용한다.
                 archive.extractall(root / variant, [n for n in archive.namelist() if not n.startswith("KCS/vendor/")])
                 app = root / variant / "KCS"
                 result = subprocess.run([sys.executable, "-E", "-B", "-c", setup, "--setup"], cwd=app,
@@ -210,7 +250,7 @@ chat(Path.cwd(), ServerModel(sys.argv[1], "only"))
 
             with self.subTest(action=action), patch("src.models.server.HTTPSConnection") as https, \
                     patch("src.models.server.os.getenv", return_value=None), \
-                    patch("builtins.input", side_effect=lines()), patch("src.agent.run_tool") as tool, \
+                    patch("builtins.input", side_effect=lines()), patch("src.graph.nodes.run_tool") as tool, \
                     redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as progress:
                 client = https.return_value
                 client.request.side_effect = send
