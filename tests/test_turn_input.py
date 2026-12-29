@@ -1,6 +1,7 @@
 import asyncio
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -140,6 +141,28 @@ class TurnInputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m["content"] for m in self.history()], ["분석", "대상?", "직접 답변"])
         self.assertEqual(self.session.turns[0].inputs, ())
 
+    async def test_callback_returns_before_instruction(self):
+        returned = asyncio.Event()
+
+        async def answer(question):
+            await asyncio.sleep(0)
+            returned.set()
+            return "main.py"
+
+        self.ask.side_effect = answer
+        self.model.ainvoke.side_effect = [ASK, FINAL, FINAL]
+        task = asyncio.create_task(self.run_request())
+        await asyncio.wait_for(returned.wait(), 1)
+        self.assertIsNone(await self.run_request("테스트도 봐"))
+        self.assertEqual(await task, "새 결론")
+        turn, = self.session.turns
+        self.assertEqual(turn.steps[0].result, "main.py")
+        self.assertEqual(turn.inputs, ("테스트도 봐",))
+        expected = ["분석", "대상?", "main.py", "테스트도 봐"]
+        self.assertEqual([m["content"] for m in self.history()], expected)
+        await self.run_request("다음")
+        self.assertEqual([m["content"] for m in self.history()], expected + ["새 결론", "다음"])
+
     async def test_direct_answer_then_instruction(self):
         self.model.ainvoke.side_effect = [ASK, FINAL, FINAL]
 
@@ -165,6 +188,24 @@ class TurnInputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m["content"] for m in self.history()], expected)
         await self.run_request("다음")
         self.assertEqual([m["content"] for m in self.history()], expected + ["새 결론", "다음"])
+
+    async def test_cancel_queued_tool_before_worker_starts(self):
+        self.model.ainvoke.side_effect = [READ, FINAL]
+        release = threading.Event()
+        with patch("src.agent.run_tool") as tool:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                asyncio.get_running_loop().set_default_executor(executor)
+                executor.submit(release.wait, 2)
+                task = asyncio.create_task(self.run_request())
+                await asyncio.sleep(0)
+                turn = self.session.active_turn
+                self.assertEqual(turn.active_step.state, StepState.EXECUTING)
+                turn.cancel()
+                release.set()
+            # 실행 루프에 제어를 돌려주기 전에 워커 대기열을 비운다.
+            tool.assert_not_called()
+            await self.check_cancelled(task, turn)
+            self.assertEqual(await self.run_request("새 요청"), "새 결론")
 
     async def test_running_tool(self):
         for result in ({"lines": []}, {"error": "없음"}, None):

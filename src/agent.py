@@ -19,6 +19,12 @@ SYSTEM = f"""Java·Python 프로젝트를 읽기 전용으로 분석한다. 로�
 근거가 부족하면 한계와 필요한 정보를 밝힌다. 수정이나 실행을 했다고 주장하지 않는다."""
 
 
+def _run_tool(turn, root, name, arguments):
+    if turn.cancel_requested:
+        raise asyncio.CancelledError
+    return run_tool(root, name, arguments)
+
+
 def _tool_messages(name, arguments, result):
     return (
         {"role": "assistant", "name": name, "arguments": arguments},
@@ -95,14 +101,12 @@ async def run_turn(session: Session, request: str, model,
                 question = parse_question(arguments)
                 if ask_user is None:
                     raise RuntimeError(f"추가 답변이 필요합니다. 요청에 답변을 포함해 다시 시도하세요. {question}")
-                reply = await step.wait_for_call(ask_user(question))
-                if step.state == StepState.WAITING_USER:
-                    turn.add_input(reply)
+                await step.wait_for_call(ask_user(question))
                 messages.extend(_question_messages(question, step.result))
                 continue
 
             print(f"[KCS] {name}", file=sys.stderr, flush=True)
-            result = await step.wait_for_call(asyncio.to_thread(run_tool, root, name, arguments))
+            result = await step.wait_for_call(asyncio.to_thread(_run_tool, turn, root, name, arguments))
             if "error" in result:
                 step.fail(result)
             else:

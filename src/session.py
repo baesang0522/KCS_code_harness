@@ -193,7 +193,11 @@ class Step:
     async def wait_for_call(self, call):
         """취소나 직접 답변이 먼저 오면 호출의 늦은 결과를 버린다."""
         async def invoke():
-            return await call
+            result = await call
+            # 대기 태스크가 재개되기 전에 들어오는 추가 지시와 순서를 보존한다.
+            if self.state == StepState.WAITING_USER and not self._turn.cancel_requested:
+                self._turn.add_input(result)
+            return result
 
         loop = asyncio.get_running_loop()
         self._interrupt = loop.create_future()
