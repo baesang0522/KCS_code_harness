@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 
-from src.session import Session, StepState, TurnState
+from src.harness.session import Session, StepState, TurnState
 
 
 def decision(turn, name="read_file"):

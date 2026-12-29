@@ -6,7 +6,7 @@ from pathlib import Path
 from threading import Thread
 
 from src.agent import run_turn
-from src.session import Session, StepState
+from src.harness.session import Session, StepState
 from src.tools.files import resolve_project_path
 
 

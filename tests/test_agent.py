@@ -12,9 +12,9 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from src.agent import SYSTEM, analyze, run_turn
 from src.config import MAX_PAGE_ITEMS, MAX_READ_LINES
+from src.harness.session import Session, StepState, TurnState
 from src.models.codex_adapter import CodexModel
 from src.models.server import ServerModel
-from src.session import Session, StepState, TurnState
 from src.tools.registry import DEFINITIONS, run_tool
 
 
