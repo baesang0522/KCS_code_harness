@@ -8,6 +8,7 @@ from queue import Queue
 from unittest.mock import patch
 
 from src.__main__ import main
+from src.harness.session import Step
 from src.models.codex_adapter import CodexModel
 
 
@@ -60,8 +61,49 @@ class TerminalTests(unittest.TestCase):
 
         with patch.object(sys, "argv", ["kcs", "."]), patch("sys.stdin.isatty", return_value=True), \
                 patch("builtins.input", side_effect=lines(expect)), \
-                patch("src.terminal.print", side_effect=lambda text, **kw: output.put(text)):
+                patch("src.terminal.print", side_effect=lambda text, **kw: output.put(text)) as printed:
             main()
+        return [call.args[0] for call in printed.call_args_list]
+
+    def test_command_queued_at_final_answer_commit(self):
+        complete = Step.complete
+        submit = asyncio.run_coroutine_threadsafe
+
+        async def infer(*args):
+            await asyncio.sleep(0)
+            return FINAL
+
+        self.model.side_effect = infer
+        for command in ("/exit", "/new"):
+            committed = threading.Event()
+            queued = threading.Event()
+
+            def finish(step, result):
+                complete(step, result)
+                committed.set()
+                if not queued.wait(2):
+                    raise TimeoutError("명령 접수 대기 시간 초과")
+
+            def enqueue(coro, loop):
+                if committed.is_set():
+                    future = submit(coro, loop)
+                    queued.set()
+                    return future
+                return submit(coro, loop)
+
+            def lines(expect):
+                yield "분석"
+                self.assertTrue(committed.wait(2))
+                yield command
+                if command == "/new":
+                    expect("완료")
+                    yield "/exit"
+
+            with self.subTest(command=command), patch.object(Step, "complete", finish), \
+                    patch("asyncio.run_coroutine_threadsafe", enqueue):
+                output = self.dialogue(lines)
+                expected = ["완료", "[KCS] 새 세션을 시작했습니다."] if command == "/new" else ["완료"]
+                self.assertEqual(output[2:], expected)
 
     def test_answer_follow_up_and_new_session(self):
         self.model.side_effect = [ASK, FINAL, FINAL, FINAL]

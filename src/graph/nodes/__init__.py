@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,9 +24,32 @@ class TurnNodes:
     messages: list[dict]
     progress: Callable[[str], None] | None
     manual_retry: bool
+    ask_user: Callable[[str], Awaitable[str]] | None
+    reply: asyncio.Task | None = None
     applied: int = 0
 
     async def infer(self, state: GraphState):
+        while True:
+            action = await self._infer(state)
+            if action["name"] != "ask_user":
+                return action
+            step = self.turn.active_step
+            if not step.execute():
+                return {"name": None}
+            question = parse_question(step.action[1])
+            if self.ask_user is None:
+                raise RuntimeError(f"추가 답변이 필요합니다. 요청에 답변을 포함해 다시 시도하세요. {question}")
+            # 질문 대기 전환과 콜백 시작 사이에 다른 입력을 받지 않는다.
+            reply = asyncio.Task(
+                step.wait_for_call(self.ask_user(question)), loop=asyncio.get_running_loop(), eager_start=True,
+            )
+            if not reply.done():
+                self.reply = reply
+                return action
+            # 즉답이면 이미 예약된 추가 지시보다 먼저 다음 추론을 시작한다.
+            self.messages.extend(question_messages(question, reply.result()))
+
+    async def _infer(self, state: GraphState):
         step = self.turn.active_step
         if step is None:
             step = self.turn.start_step()
@@ -61,7 +84,7 @@ class TurnNodes:
                     break
                 name = action["name"]
                 step.decide(name, action["arguments"])
-                if step.state == StepState.SUPERSEDED or (name == "ask_user" and not step.execute()):
+                if step.state == StepState.SUPERSEDED:
                     break
                 return {"name": name, "answer": action.get("answer")}
         return {"name": None}

@@ -34,7 +34,7 @@ def build_graph(nodes):
 
 
 async def run_graph(session, turn, root, model, ask_user, progress, manual_retry):
-    nodes = TurnNodes(turn, root, model, history(session), progress, manual_retry)
+    nodes = TurnNodes(turn, root, model, history(session), progress, manual_retry, ask_user)
     graph = build_graph(nodes)
     config = {"configurable": {"thread_id": uuid4().hex}, "recursion_limit": RECURSION_LIMIT}
     data = {}
@@ -43,21 +43,23 @@ async def run_graph(session, turn, root, model, ask_user, progress, manual_retry
         while turn.state != TurnState.COMPLETED:
             if turn.cancel_requested:
                 raise asyncio.CancelledError
-            result = await graph.ainvoke(data, config)
+            try:
+                result = await graph.ainvoke(data, config)
+            except (asyncio.CancelledError, Exception):
+                if nodes.reply is not None:
+                    nodes.reply.cancel()
+                    await asyncio.gather(nodes.reply, return_exceptions=True)
+                raise
             if not (pending := result.get("__interrupt__")):
                 data = {}
                 continue
-            if turn.cancel_requested:
-                raise asyncio.CancelledError
-            step = turn.steps[-1]
-            question = pending[0].value
-            if question is not None:
-                if ask_user is None:
-                    raise RuntimeError(f"추가 답변이 필요합니다. 요청에 답변을 포함해 다시 시도하세요. {question}")
-                if step.state == StepState.WAITING_USER:
-                    await step.wait_for_call(ask_user(question))
-                data = Command(resume=step.result)
+            if pending[0].value is not None:
+                data = Command(resume=await nodes.reply)
+                nodes.reply = None
             else:
+                if turn.cancel_requested:
+                    raise asyncio.CancelledError
+                step = turn.steps[-1]
                 if step.state == StepState.WAITING_CONNECTION and progress:
                     progress("모델 연결 실패. 수동 재시도 또는 취소를 기다립니다.")
                 if step.state == StepState.WAITING_CONNECTION:

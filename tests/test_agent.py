@@ -81,6 +81,31 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                 {"role": "assistant", "content": "어느 파일?"}, {"role": "user", "content": "demo.py"},
             ])
 
+    async def test_instruction_queued_as_model_returns_question(self):
+        for model in (self.model, ServerModel("llm", "only")):
+            with self.subTest(model=type(model).__name__):
+                session = Session(self.root)
+                ask = AsyncMock(return_value="demo.py")
+
+                async def infer(*args):
+                    if model._execute.await_count == 1:
+                        asyncio.get_running_loop().call_soon(session.active_turn.add_input, "테스트도 봐")
+                        return ASK
+                    await asyncio.sleep(0)
+                    return FINAL
+
+                model._execute = AsyncMock(side_effect=infer)
+                self.assertEqual(await run_turn(session, "설명", model, ask), FINAL["answer"])
+                ask.assert_awaited_once_with("어느 파일?")
+                turn, = session.turns
+                self.assertEqual(turn.inputs, ("테스트도 봐",))
+                self.assertEqual(turn.steps[0].result, "demo.py")
+                self.assertEqual([s.state for s in turn.steps],
+                                 [StepState.COMPLETED, StepState.SUPERSEDED, StepState.COMPLETED])
+                self.assertEqual(model._execute.await_count, 3)
+                self.assertEqual([m["content"] for m in conversation(model._execute.await_args)[1:]],
+                                 ["설명", "어느 파일?", "demo.py", "테스트도 봐"])
+
     async def test_questions_after_read_and_follow_up_are_session_local(self):
         read = call("read_file", path="demo.py")
         self.model._execute = AsyncMock(side_effect=[
