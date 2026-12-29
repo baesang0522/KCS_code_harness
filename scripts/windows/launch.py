@@ -10,7 +10,7 @@ CONFIG = ROOT / "server.json"
 
 
 def connect(setup):
-    from src.server import ServerModel, api_base, list_models
+    from src.models.server import ServerModel, api_base, list_models
 
     settings = {}
     if not setup and CONFIG.exists():
@@ -48,7 +48,7 @@ def main():
         raise RuntimeError("64비트 Python 3.12가 필요해.")
     sys.path[:0] = [str(ROOT), str(ROOT / "vendor")]
     import sqlite3
-    from src.structure import outline_file
+    from src.tools.structure import outline_file
     from src.terminal import chat
     from tempfile import TemporaryDirectory
 

@@ -11,7 +11,7 @@ from contextlib import suppress
 from http.client import HTTPConnection, HTTPException, HTTPSConnection, IncompleteRead
 from urllib.parse import urlsplit
 
-from src.actions import ActionModel, ModelConnectionError, ModelFormatError
+from src.models.actions import ActionModel, ModelConnectionError, ModelFormatError
 
 
 def api_base(address: str) -> str:

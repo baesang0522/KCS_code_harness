@@ -4,8 +4,8 @@ import sys
 from pathlib import Path
 
 from src.agent import analyze
-from src.codex_adapter import CodexModel
 from src.config import MAX_LOG_CHARS
+from src.models.codex_adapter import CodexModel
 from src.terminal import chat, progress
 
 

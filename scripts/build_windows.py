@@ -15,8 +15,13 @@ ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 EMBED = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
 EMBED_HASH = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
-MODULES = ("__init__", "actions", "agent", "analysis", "config", "files", "languages",
-           "logs", "server", "session", "structure", "terminal", "tools")
+SOURCES = (
+    "__init__.py", "agent.py", "config.py", "session.py", "terminal.py",
+    "models/__init__.py", "models/actions.py", "models/server.py",
+    "prompts/__init__.py", "prompts/system.yml", "prompts/actions.yml", "prompts/codex.yml",
+    "tools/__init__.py", "tools/registry.py", "tools/files.py", "tools/languages.py",
+    "tools/structure.py", "tools/logs.py", "tools/analysis.py",
+)
 
 
 def download(url, digest):
@@ -56,11 +61,10 @@ def build(server=None):
     DIST.mkdir(exist_ok=True)
     with TemporaryDirectory() as tmp:
         app = Path(tmp) / "KCS"
-        (app / "src" / "prompts").mkdir(parents=True)
-        for name in MODULES:
-            shutil.copyfile(ROOT / "src" / f"{name}.py", app / "src" / f"{name}.py")
-        for name in ("__init__.py", "system.yml", "actions.yml", "codex.yml"):
-            shutil.copyfile(ROOT / "src" / "prompts" / name, app / "src" / "prompts" / name)
+        for name in SOURCES:
+            target = app / "src" / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / "src" / name, target)
         templates = ROOT / "scripts" / "windows"
         shutil.copyfile(templates / "launch.py", app / "launch.py")
         guide = (templates / "README.txt").read_text(encoding="utf-8")
@@ -73,7 +77,7 @@ def build(server=None):
             )
         if server:
             sys.path.insert(0, str(ROOT))
-            from src.server import api_base
+            from src.models.server import api_base
             (app / "server.json").write_text(json.dumps({"server": api_base(server)}), encoding="utf-8")
         for wheel in windows_wheels():
             path = download(wheel["url"], wheel["hash"].removeprefix("sha256:"))

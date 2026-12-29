@@ -15,7 +15,7 @@ from zipfile import ZipFile
 
 from scripts import build_windows
 from scripts.windows import launch
-from src.server import ServerModel, api_base
+from src.models.server import ServerModel, api_base
 from src.terminal import chat
 
 
@@ -46,16 +46,33 @@ build_windows.build("https://llm.intra")
 """
         subprocess.run([sys.executable, "-E", "-S", "-B", "-c", script, str(root)],
                        cwd=build_windows.ROOT, check=True, stdout=subprocess.DEVNULL)
+        setup = """
+from unittest.mock import patch
+import launch
+
+with patch("src.models.server.list_models", return_value=["only"]):
+    launch.main()
+"""
         for variant in ("existing-python", "embedded"):
             with self.subTest(variant=variant), ZipFile(root / f"KCS-win-x64-{variant}.zip") as archive:
                 self.assertEqual(json.loads(archive.read("KCS/server.json")), {"server": "https://llm.intra/v1"})
                 self.assertIn("KCS/vendor/yaml/__init__.py", archive.namelist())
+                self.assertNotIn("KCS/src/models/codex_adapter.py", archive.namelist())
                 for name in ("__init__.py", "system.yml", "actions.yml", "codex.yml"):
                     self.assertEqual(archive.read(f"KCS/src/prompts/{name}"),
                                      (build_windows.ROOT / "src" / "prompts" / name).read_bytes())
+                # 빈 테스트 wheel 대신 현재 Python에 설치된 파서를 사용한다.
+                archive.extractall(root / variant, [n for n in archive.namelist() if not n.startswith("KCS/vendor/")])
+                app = root / variant / "KCS"
+                result = subprocess.run([sys.executable, "-E", "-B", "-c", setup, "--setup"], cwd=app,
+                                        input="https://llm.intra\n", text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Java 파서 OK", result.stdout)
+                self.assertEqual(json.loads((app / "server.json").read_text()),
+                                 {"server": "https://llm.intra/v1", "model": "only"})
 
     def test_first_connection_selects_only_model_and_remembers_address(self):
-        with patch("src.server.list_models", return_value=["only"]), patch(
+        with patch("src.models.server.list_models", return_value=["only"]), patch(
             "builtins.input", side_effect=["llm.intra:8000"]
         ):
             model = launch.connect(False)
@@ -65,7 +82,7 @@ build_windows.build("https://llm.intra")
         self.assertEqual(json.loads(self.config.read_text()), {"server": model.base, "model": "only"})
 
     def test_multiple_models_and_failed_setup_preserve_choice(self):
-        with patch("src.server.list_models", return_value=["a", "b"]), patch(
+        with patch("src.models.server.list_models", return_value=["a", "b"]), patch(
             "builtins.input", side_effect=["https://llm.intra/api/v1/", "2", "bad.intra", "0"]
         ):
             model = launch.connect(True)
@@ -115,7 +132,7 @@ build_windows.build("https://llm.intra")
 
         self.enterContext(patch.object(sys, "path", sys.path.copy()))
         self.enterContext(patch.object(sys, "argv", ["launch.py", "--check"]))
-        with patch("src.server._request", side_effect=request) as server, \
+        with patch("src.models.server._request", side_effect=request) as server, \
                 patch("builtins.input", side_effect=lines()) as read, patch("src.terminal.print", side_effect=display):
             launch.main()
             server.assert_not_called()
@@ -137,7 +154,7 @@ class ServerChatTests(unittest.TestCase):
         script = """
 import os, sys
 from pathlib import Path
-from src.server import ServerModel
+from src.models.server import ServerModel
 from src.terminal import chat
 
 os.environ["KCS_API_KEY"] = ""
@@ -187,8 +204,8 @@ chat(Path.cwd(), ServerModel(sys.argv[1], "only"))
                 release.set()
                 yield "/exit"
 
-            with self.subTest(action=action), patch("src.server.HTTPSConnection") as https, \
-                    patch("src.server.os.getenv", return_value=None), \
+            with self.subTest(action=action), patch("src.models.server.HTTPSConnection") as https, \
+                    patch("src.models.server.os.getenv", return_value=None), \
                     patch("builtins.input", side_effect=lines()), patch("src.agent.run_tool") as tool, \
                     redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as progress:
                 client = https.return_value
@@ -207,5 +224,5 @@ chat(Path.cwd(), ServerModel(sys.argv[1], "only"))
 class ServerTests(unittest.IsolatedAsyncioTestCase):
     async def test_rejects_unlisted_action(self):
         reply = {"choices": [{"message": {"content": '{"name":"shell","arguments":"{}","answer":""}'}}]}
-        with patch("src.server._request", return_value=reply), self.assertRaises(RuntimeError):
+        with patch("src.models.server._request", return_value=reply), self.assertRaises(RuntimeError):
             await ServerModel("llm", "only").ainvoke([], [{"name": "read_file"}])

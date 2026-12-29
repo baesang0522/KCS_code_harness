@@ -10,11 +10,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, patch
 
-from src.agent import DEFINITIONS, SYSTEM, analyze, run_tool, run_turn
-from src.codex_adapter import CodexModel
+from src.agent import SYSTEM, analyze, run_turn
 from src.config import MAX_PAGE_ITEMS, MAX_READ_LINES
-from src.server import ServerModel
+from src.models.codex_adapter import CodexModel
+from src.models.server import ServerModel
 from src.session import Session, StepState, TurnState
+from src.tools.registry import DEFINITIONS, run_tool
 
 
 LOG = 'Traceback (most recent call last):\n  File "demo.py", line 2, in divide\nZeroDivisionError'
@@ -374,8 +375,8 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                         socket.gaierror(socket.EAI_AGAIN, "temporary"), OSError(errno.ENETDOWN, "offline"),
                         b"", b"{", b'{"choices":[]}',
                         b'{"choices":[{"message":{"content":"{"}}]}'):
-            with self.subTest(failure=failure), patch("src.server.HTTPConnection") as client, \
-                    patch("src.server.os.getenv", return_value=None), patch("src.agent.CONNECTION_DELAYS", (0,) * 5):
+            with self.subTest(failure=failure), patch("src.models.server.HTTPConnection") as client, \
+                    patch("src.models.server.os.getenv", return_value=None), patch("src.agent.CONNECTION_DELAYS", (0,) * 5):
                 status = failure if isinstance(failure, int) else 200
                 first = failure if isinstance(failure, Exception) else Mock(status=status, read=Mock(return_value=failure))
                 client.return_value.getresponse.side_effect = [first, Mock(status=200, read=Mock(return_value=good))]
@@ -388,8 +389,8 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
     async def test_server_permanent_failures_stop_immediately(self):
         for failure in (400, 401, 403, 404, 501, PermissionError(), ssl.SSLCertVerificationError(),
                         socket.gaierror(socket.EAI_NONAME, "invalid"), RuntimeError("내부 오류")):
-            with self.subTest(failure=failure), patch("src.server.HTTPConnection") as client, \
-                    patch("src.server.os.getenv", return_value=None):
+            with self.subTest(failure=failure), patch("src.models.server.HTTPConnection") as client, \
+                    patch("src.models.server.os.getenv", return_value=None):
                 response = Mock(status=failure) if isinstance(failure, int) else failure
                 client.return_value.getresponse.side_effect = [response]
                 with self.assertRaises(RuntimeError):
@@ -424,8 +425,8 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             (ssl.SSLEOFError(), None),
             (ssl.SSLCertVerificationError(), "SSLCertVerificationError"),
         ):
-            with self.subTest(failure=failure), patch("src.server.HTTPSConnection") as client, \
-                    patch("src.server.os.getenv", return_value=None), patch("src.agent.CONNECTION_DELAYS", (0,) * 5):
+            with self.subTest(failure=failure), patch("src.models.server.HTTPSConnection") as client, \
+                    patch("src.models.server.os.getenv", return_value=None), patch("src.agent.CONNECTION_DELAYS", (0,) * 5):
                 first = Mock(status=429, read=Mock(return_value=failure)) if isinstance(failure, bytes) else failure
                 client.return_value.getresponse.side_effect = [first, Mock(status=200, read=Mock(return_value=good))]
                 await self.check_model_failure(model, reason)
@@ -451,7 +452,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             (b"", b"Temporary failure in name resolution", None),
         ):
             with self.subTest(events=events, stderr=stderr), \
-                    patch("src.codex_adapter.asyncio.create_subprocess_exec", side_effect=start) as cli, \
+                    patch("src.models.codex_adapter.asyncio.create_subprocess_exec", side_effect=start) as cli, \
                     patch("src.agent.CONNECTION_DELAYS", (0,) * 5):
                 await self.check_model_failure(self.model, reason)
                 self.assertEqual(cli.await_count, 1 if reason else 2)
@@ -467,7 +468,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             Path(args[args.index("--output-last-message") + 1]).write_bytes(data)
             return Mock(returncode=0, communicate=AsyncMock(return_value=(completed, b"")))
 
-        with patch("src.codex_adapter.asyncio.create_subprocess_exec", side_effect=start) as cli, \
+        with patch("src.models.codex_adapter.asyncio.create_subprocess_exec", side_effect=start) as cli, \
                 patch("src.agent.CONNECTION_DELAYS", (0,) * 5):
             self.assertEqual(await run_turn(self.session, "분석", self.model), FINAL["answer"])
             self.assertEqual(cli.await_count, 6)
@@ -477,7 +478,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
     async def test_cli_permanent_failures_are_not_retried_or_echoed(self):
         for reason in (b"401", b"403", b"429 quota", b"certificate error sending request", b"internal error"):
             process = Mock(returncode=1, communicate=AsyncMock(return_value=(b"", reason + b" SECRET")))
-            with self.subTest(reason=reason), patch("src.codex_adapter.asyncio.create_subprocess_exec",
+            with self.subTest(reason=reason), patch("src.models.codex_adapter.asyncio.create_subprocess_exec",
                                                     side_effect=[process]) as cli:
                 with self.assertRaises(RuntimeError):
                     await run_turn(self.session, "분석", self.model)
@@ -497,7 +498,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             return Mock(returncode=0, communicate=AsyncMock(return_value=(events, b"")))
 
         completed = b'{"type":"turn.completed"}'
-        with patch("src.codex_adapter.asyncio.create_subprocess_exec", side_effect=start):
+        with patch("src.models.codex_adapter.asyncio.create_subprocess_exec", side_effect=start):
             for events in (b"", b'{"type":"item.started","item":{"type":"command_execution"}}\n' + completed):
                 with self.assertRaises(RuntimeError):
                     await self.model.ainvoke([], DEFINITIONS)
@@ -506,7 +507,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_timeout_kills_cli(self):
         process = Mock(returncode=None, communicate=AsyncMock(side_effect=[asyncio.TimeoutError(), (b"", b"")]))
-        with patch("src.codex_adapter.asyncio.create_subprocess_exec", return_value=process):
+        with patch("src.models.codex_adapter.asyncio.create_subprocess_exec", return_value=process):
             with self.assertRaises(TimeoutError):
                 await self.model.ainvoke([], DEFINITIONS)
         process.kill.assert_called_once()
