@@ -1,13 +1,20 @@
 import json
+import socket
+import subprocess
+import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from http.client import parse_headers
 from io import StringIO
 from pathlib import Path
+from queue import Queue
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
 
 from scripts.windows import launch
 from src.server import ServerModel, api_base
+from src.terminal import chat
 
 
 class WindowsSetupTests(unittest.TestCase):
@@ -42,6 +49,130 @@ class WindowsSetupTests(unittest.TestCase):
         for address in ("", "http://", "file:///foo", "https://key@llm", "llm?key=secret"):
             with self.subTest(address=address), self.assertRaises(ValueError):
                 api_base(address)
+
+    def test_offline_check_setup_and_chat_use_only_selected_server(self):
+        root = self.config.parent
+        (root / "demo.py").write_text("def demo(n): return n", encoding="utf-8")
+        answers = iter([
+            {"name": "read_file", "arguments": '{"path":"demo.py"}', "answer": ""},
+            {"name": "final_answer", "arguments": "{}", "answer": "demo.py:1"},
+            {"name": "final_answer", "arguments": "{}", "answer": "n"},
+        ])
+        prompts = []
+        output = Queue()
+
+        def request(base, endpoint, payload=None, *, connected=None):
+            self.assertEqual(base, "https://llm.intra/v1")
+            if endpoint == "/models":
+                return {"data": [{"id": "a"}, {"id": "b"}]}
+            self.assertEqual(endpoint, "/chat/completions")
+            self.assertEqual(payload["model"], "b")
+            prompts.append(payload["messages"][0]["content"])
+            return {"choices": [{"message": {"content": json.dumps(next(answers))}}]}
+
+        def lines():
+            yield "https://llm.intra"
+            yield "2"
+            yield f'"{root}"'
+            yield "demo 위치?"
+            self.assertEqual(output.get(timeout=2), "demo.py:1")
+            yield "그 함수의 인자는?"
+            self.assertEqual(output.get(timeout=2), "n")
+            yield "/exit"
+
+        def display(text, **kwargs):
+            if "file" not in kwargs:
+                output.put(text)
+
+        self.enterContext(patch.object(sys, "path", sys.path.copy()))
+        self.enterContext(patch.object(sys, "argv", ["launch.py", "--check"]))
+        with patch("src.server._request", side_effect=request) as server, \
+                patch("builtins.input", side_effect=lines()) as read, patch("src.terminal.print", side_effect=display):
+            launch.main()
+            server.assert_not_called()
+            read.assert_not_called()
+            sys.argv[1] = "--setup"
+            launch.main()
+            self.assertEqual(json.loads(self.config.read_text()), {"server": "https://llm.intra/v1", "model": "b"})
+            sys.argv.pop()
+            launch.main()
+        self.assertEqual(server.call_count, 5)
+        self.assertEqual(len(prompts), 3)
+        self.assertIn("def demo(n): return n", prompts[-1])
+        self.assertIn("demo.py:1", prompts[-1])
+        self.assertIn("그 함수의 인자는?", prompts[-1])
+
+
+class ServerChatTests(unittest.TestCase):
+    def test_exit_while_server_holds_response(self):
+        script = """
+import os, sys
+from pathlib import Path
+from src.server import ServerModel
+from src.terminal import chat
+
+os.environ["KCS_API_KEY"] = ""
+chat(Path.cwd(), ServerModel(sys.argv[1], "only"))
+"""
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            server.settimeout(10)
+            address = f"127.0.0.1:{server.getsockname()[1]}"
+            with subprocess.Popen(
+                [sys.executable, "-X", "utf8", "-c", script, address],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            ) as client:
+                try:
+                    client.stdin.write(b"question\n")
+                    client.stdin.flush()
+                    connection, _ = server.accept()
+                    connection.settimeout(5)
+                    with connection, connection.makefile("rb") as request:
+                        self.assertEqual(request.readline().split()[:2], [b"POST", b"/v1/chat/completions"])
+                        size = int(parse_headers(request)["Content-Length"])
+                        self.assertEqual(len(request.read(size)), size)
+                        client.stdin.write(b"/exit\n")
+                        client.stdin.flush()
+                        self.assertEqual(client.wait(timeout=2), 0)
+                finally:
+                    if client.poll() is None:
+                        client.kill()
+                self.assertEqual(client.stdout.read(), b"")
+                self.assertIn("요청을 취소했습니다.", client.stderr.read().decode())
+
+    def test_cancel_discards_late_answer_and_tool(self):
+        for action in (
+            {"name": "final_answer", "arguments": "{}", "answer": "늦은 답변"},
+            {"name": "read_file", "arguments": '{"path":"demo.py"}', "answer": ""},
+        ):
+            started = Event()
+            release = Event()
+
+            def send(*args):
+                started.set()
+                release.wait(5)
+
+            def lines():
+                yield "분석"
+                self.assertTrue(started.wait(2))
+                yield "/cancel"
+                release.set()
+                yield "/exit"
+
+            with self.subTest(action=action), patch("src.server.HTTPSConnection") as https, \
+                    patch("src.server.os.getenv", return_value=None), \
+                    patch("builtins.input", side_effect=lines()), patch("src.agent.run_tool") as tool, \
+                    redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as progress:
+                client = https.return_value
+                client.request.side_effect = send
+                response = client.getresponse.return_value
+                response.status = 200
+                response.read.return_value = json.dumps({"choices": [{"message": {"content": json.dumps(action)}}]})
+                chat(Path.cwd(), ServerModel("https://llm", "only"))
+                client.sock.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+                response.read.assert_called_once_with()
+                self.assertIn("요청을 취소했습니다.", progress.getvalue())
+                self.assertEqual(output.getvalue(), "")
+                tool.assert_not_called()
 
 
 class ServerTests(unittest.IsolatedAsyncioTestCase):

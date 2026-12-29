@@ -1,6 +1,5 @@
 import asyncio
 import json
-import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -65,7 +64,7 @@ def _history(session):
     return messages
 
 
-async def _infer(step, model, messages):
+async def _infer(step, model, messages, progress, manual_retry):
     prompt = messages
     while step.state == StepState.INFERRING:
         try:
@@ -78,17 +77,21 @@ async def _infer(step, model, messages):
         except (ModelConnectionError, ConnectionError, TimeoutError):
             if step.connection_retries < len(CONNECTION_DELAYS):
                 await step.wait_for_retry(CONNECTION_DELAYS[step.connection_retries])
-            else:
-                print("[KCS] 모델 연결 실패. 수동 재시도 또는 취소를 기다립니다.", file=sys.stderr, flush=True)
+            elif manual_retry:
+                if progress:
+                    progress("모델 연결 실패. 수동 재시도 또는 취소를 기다립니다.")
                 await step.wait_for_retry(None)
+            else:
+                raise
 
 
-async def analyze(root: Path, request: str, model) -> str:
-    return await run_turn(Session(root), request, model)
+async def analyze(root: Path, request: str, model, *, progress=None) -> str:
+    return await run_turn(Session(root), request, model, progress=progress, manual_retry=False)
 
 
 async def run_turn(session: Session, request: str, model,
-                   ask_user: Callable[[str], Awaitable[str]] | None = None) -> str | None:
+                   ask_user: Callable[[str], Awaitable[str]] | None = None, *,
+                   progress: Callable[[str], None] | None = None, manual_retry=True) -> str | None:
     """진행 중인 Turn에 입력을 전달하면 None, 새 요청이면 최종 답변을 반환한다."""
     if not request.strip() or len(request) > MAX_LOG_CHARS:
         raise ValueError(f"질문이나 오류 로그를 1~{MAX_LOG_CHARS}자로 입력하세요.")
@@ -105,7 +108,7 @@ async def run_turn(session: Session, request: str, model,
             step.infer()
             messages.extend(_instructions(turn.inputs[applied:step.input_count]))
             applied = step.input_count
-            action = await _infer(step, model, messages)
+            action = await _infer(step, model, messages, progress, manual_retry)
             if step.state == StepState.SUPERSEDED:
                 continue
             name, arguments = action["name"], action["arguments"]
@@ -125,7 +128,8 @@ async def run_turn(session: Session, request: str, model,
                 messages.extend(_question_messages(question, step.result))
                 continue
 
-            print(f"[KCS] {name}", file=sys.stderr, flush=True)
+            if progress:
+                progress(name)
             result = await step.wait_for_call(asyncio.to_thread(_run_tool, turn, root, name, arguments))
             if "error" in result:
                 step.fail(result)

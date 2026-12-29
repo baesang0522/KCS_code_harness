@@ -6,6 +6,8 @@ import json
 import os
 import socket
 import ssl
+from concurrent.futures import Future
+from contextlib import suppress
 from http.client import HTTPConnection, HTTPException, HTTPSConnection, IncompleteRead
 from urllib.parse import urlsplit
 
@@ -25,7 +27,7 @@ def api_base(address: str) -> str:
     return address if address.endswith("/v1") else address + "/v1"
 
 
-def _request(base, endpoint, payload=None):
+def _request(base, endpoint, payload=None, *, connected=None):
     # 리다이렉트나 환경 프록시를 거치지 않고 지정한 서버에만 보낸다.
     url = urlsplit(base)
     connection = HTTPSConnection if url.scheme == "https" else HTTPConnection
@@ -36,6 +38,8 @@ def _request(base, endpoint, payload=None):
     body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode()
     try:
         client.request("GET" if body is None else "POST", url.path + endpoint, body, headers)
+        if connected is not None:
+            connected.set_result(client.sock)
         response = client.getresponse()
         if response.status == 429:
             try:
@@ -75,6 +79,11 @@ def list_models(base):
     return names
 
 
+def _stop_waiting(connected):
+    with suppress(OSError):
+        connected.result().shutdown(socket.SHUT_RDWR)
+
+
 class ServerModel(ActionModel):
     def __init__(self, base, model):
         self.base = api_base(base)
@@ -89,7 +98,13 @@ class ServerModel(ActionModel):
                 "json_schema": {"name": "kcs_action", "strict": True, "schema": schema},
             },
         }
-        result = await asyncio.to_thread(_request, self.base, "/chat/completions", payload)
+        connected = Future()
+        try:
+            result = await asyncio.to_thread(_request, self.base, "/chat/completions", payload, connected=connected)
+        except asyncio.CancelledError:
+            # 전송 직전에 취소돼도 워커가 응답 대기에 남지 않게 한다.
+            connected.add_done_callback(_stop_waiting)
+            raise
         try:
             return json.loads(result["choices"][0]["message"]["content"])
         except (KeyError, TypeError, IndexError, ValueError, RecursionError) as error:
