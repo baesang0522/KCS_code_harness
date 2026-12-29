@@ -233,6 +233,10 @@ class Step:
         self.input_count = len(self._turn._inputs)
         self._state = StepState.INFERRING
 
+    def can_infer(self):
+        self._turn._require_active()
+        return self.state == StepState.INFERRING and not self._superseded()
+
     def wait_connection(self):
         self._require(StepState.INFERRING)
         if not self._superseded():
@@ -240,11 +244,9 @@ class Step:
 
     async def wait_for_retry(self, delay: float | None):
         """자동 재시도 간격 또는 수동 재개를 기다리며 취소와 새 지시를 받는다."""
-        self._require(StepState.INFERRING)
+        self._require(StepState.WAITING_CONNECTION if delay is None else StepState.INFERRING)
         if self._superseded():
             return
-        if delay is None:
-            self.wait_connection()
         self._waiting_retry = True
         self._interrupt = asyncio.get_running_loop().create_future()
         try:

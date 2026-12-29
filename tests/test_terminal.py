@@ -7,6 +7,7 @@ from io import StringIO
 from queue import Queue
 from unittest.mock import patch
 
+from src.harness.session import Step
 from src.main import main
 from src.models.codex_adapter import CodexModel
 
@@ -39,7 +40,7 @@ class TerminalTests(unittest.TestCase):
 
     def test_single_request_fails_without_waiting_for_answer_or_retry(self):
         with patch.object(sys, "argv", ["kcs", ".", "질문"]), patch("builtins.input") as read, \
-                patch("src.agent.CONNECTION_DELAYS", (0,) * 5), \
+                patch("src.graph.nodes.CONNECTION_DELAYS", (0,) * 5), \
                 patch("src.harness.session.Step.wait_connection", side_effect=AssertionError) as wait:
             self.model.side_effect = [ASK] + [TimeoutError()] * 6
             for reason in ("대상?", "시간이 초과"):
@@ -60,8 +61,49 @@ class TerminalTests(unittest.TestCase):
 
         with patch.object(sys, "argv", ["kcs", "."]), patch("sys.stdin.isatty", return_value=True), \
                 patch("builtins.input", side_effect=lines(expect)), \
-                patch("src.terminal.print", side_effect=lambda text, **kw: output.put(text)):
+                patch("src.terminal.print", side_effect=lambda text, **kw: output.put(text)) as printed:
             main()
+        return [call.args[0] for call in printed.call_args_list]
+
+    def test_command_queued_at_final_answer_commit(self):
+        complete = Step.complete
+        submit = asyncio.run_coroutine_threadsafe
+
+        async def infer(*args):
+            await asyncio.sleep(0)
+            return FINAL
+
+        self.model.side_effect = infer
+        for command in ("/exit", "/new"):
+            committed = threading.Event()
+            queued = threading.Event()
+
+            def finish(step, result):
+                complete(step, result)
+                committed.set()
+                if not queued.wait(2):
+                    raise TimeoutError("명령 접수 대기 시간 초과")
+
+            def enqueue(coro, loop):
+                if committed.is_set():
+                    future = submit(coro, loop)
+                    queued.set()
+                    return future
+                return submit(coro, loop)
+
+            def lines(expect):
+                yield "분석"
+                self.assertTrue(committed.wait(2))
+                yield command
+                if command == "/new":
+                    expect("완료")
+                    yield "/exit"
+
+            with self.subTest(command=command), patch.object(Step, "complete", finish), \
+                    patch("asyncio.run_coroutine_threadsafe", enqueue):
+                output = self.dialogue(lines)
+                expected = ["완료", "[KCS] 새 세션을 시작했습니다."] if command == "/new" else ["완료"]
+                self.assertEqual(output[2:], expected)
 
     def test_answer_follow_up_and_new_session(self):
         self.model.side_effect = [ASK, FINAL, FINAL, FINAL]
@@ -86,12 +128,15 @@ class TerminalTests(unittest.TestCase):
 
     def test_instructions_discard_stale_call_and_cancel_stops_late_tool(self):
         release = threading.Event()
+        started = threading.Event()
 
         async def infer(*args):
             if self.model.await_count == 1:
+                started.set()
                 await asyncio.to_thread(release.wait, 2)
                 return READ
             if self.model.await_count == 3:
+                started.set()
                 try:
                     await asyncio.Future()
                 except asyncio.CancelledError:
@@ -100,19 +145,22 @@ class TerminalTests(unittest.TestCase):
 
         def lines(expect):
             yield "분석"
+            self.assertTrue(started.wait(2))
+            started.clear()
             yield "파일만"
             yield "짧게"
             release.set()
             expect("완료")
             self.assertEqual(self.history(), ["분석", "파일만", "짧게"])
             yield "중단 대상"
+            self.assertTrue(started.wait(2))
             yield "/cancel"
             yield "새 요청"
             expect("완료")
             yield "/exit"
 
         self.model.side_effect = infer
-        with patch("src.agent.run_tool") as tool:
+        with patch("src.graph.nodes.run_tool") as tool:
             self.dialogue(lines)
             tool.assert_not_called()
         self.assertEqual(self.model.await_count, 4)
@@ -138,7 +186,7 @@ class TerminalTests(unittest.TestCase):
             expect("완료")
             raise EOFError
 
-        with patch("src.agent.CONNECTION_DELAYS", ()):
+        with patch("src.graph.nodes.CONNECTION_DELAYS", ()):
             self.dialogue(lines)
         self.assertEqual(self.model.await_count, 5)
         self.assertEqual(self.history(), ["재시도", "완료", "대기", "실패", "복구"])

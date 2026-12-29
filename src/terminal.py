@@ -39,6 +39,9 @@ def chat(project: Path, model):
         nonlocal session, task
         command = line.strip()
         turn = session.active_turn
+        # Turn이 끝나도 그래프 반환과 답변 출력이 남아 있을 수 있다.
+        if not turn and task:
+            await task
         if command in ("/cancel", "/new", "/exit"):
             if turn:
                 turn.request_cancel()
