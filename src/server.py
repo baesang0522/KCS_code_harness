@@ -5,6 +5,7 @@ import errno
 import json
 import os
 import socket
+import ssl
 from http.client import HTTPConnection, HTTPException, HTTPSConnection, IncompleteRead
 from urllib.parse import urlsplit
 
@@ -36,6 +37,13 @@ def _request(base, endpoint, payload=None):
     try:
         client.request("GET" if body is None else "POST", url.path + endpoint, body, headers)
         response = client.getresponse()
+        if response.status == 429:
+            try:
+                error = json.loads(response.read())["error"]
+            except (ValueError, TypeError, KeyError, RecursionError):
+                error = None
+            if isinstance(error, dict) and "insufficient_quota" in (error.get("code"), error.get("type")):
+                raise RuntimeError("LLM 서버 사용 한도를 초과했어. 사용량과 재개 가능 시간을 확인해 줘.")
         if response.status in (408, 429, 500, 502, 503, 504):
             raise ModelConnectionError(f"LLM 서버 {endpoint} 일시적 요청 실패 (HTTP {response.status}).")
         if response.status != 200:
@@ -43,7 +51,7 @@ def _request(base, endpoint, payload=None):
         body = response.read()
     except (OSError, HTTPException) as error:
         message = f"LLM 서버에 연결하지 못했어. 주소와 네트워크를 확인해 줘. ({type(error).__name__})"
-        if (isinstance(error, (ConnectionError, TimeoutError, IncompleteRead))
+        if (isinstance(error, (ConnectionError, TimeoutError, IncompleteRead, ssl.SSLEOFError))
                 or isinstance(error, socket.gaierror) and error.errno == socket.EAI_AGAIN
                 or isinstance(error, OSError) and error.errno in (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH)):
             raise ModelConnectionError(message) from error

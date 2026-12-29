@@ -389,6 +389,63 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(turn.state, TurnState.FAILED)
                 self.assertTrue(turn.error)
 
+    async def check_model_failure(self, model, reason):
+        if reason:
+            with self.assertRaisesRegex(RuntimeError, reason):
+                await run_turn(self.session, "설명", model)
+            turn = self.session.turns[-1]
+            self.assertEqual(turn.state, TurnState.FAILED)
+            self.assertNotIn("SECRET", turn.error)
+        else:
+            self.assertEqual(await run_turn(self.session, "설명", model), FINAL["answer"])
+            turn = self.session.turns[-1]
+            self.assertEqual(turn.state, TurnState.COMPLETED)
+            step, = turn.steps
+            self.assertEqual(step.connection_retries, 1)
+
+    async def test_https_quota_rate_limit_and_tls_failures(self):
+        model = ServerModel("https://llm", "only")
+        good = json.dumps({"choices": [{"message": {"content": json.dumps(FINAL)}}]}).encode()
+        for failure, reason in (
+            (b'{"error":{"code":"insufficient_quota","message":"SECRET"}}', "사용 한도"),
+            (b'{"error":{"type":"insufficient_quota"}}', "사용 한도"),
+            (b'{"error":{"code":"rate_limit_exceeded"}}', None),
+            (b"Too Many Requests", None),
+            (ssl.SSLEOFError(), None),
+            (ssl.SSLCertVerificationError(), "SSLCertVerificationError"),
+        ):
+            with self.subTest(failure=failure), patch("src.server.HTTPSConnection") as client, \
+                    patch("src.server.os.getenv", return_value=None), patch("src.agent.CONNECTION_DELAYS", (0,) * 5):
+                first = Mock(status=429, read=Mock(return_value=failure)) if isinstance(failure, bytes) else failure
+                client.return_value.getresponse.side_effect = [first, Mock(status=200, read=Mock(return_value=good))]
+                await self.check_model_failure(model, reason)
+                self.assertEqual(client.call_count, 1 if reason else 2)
+
+    async def test_cli_failed_turn_uses_tool_events_and_error_diagnostics(self):
+        async def start(*args, **kwargs):
+            if cli.await_count == 1:
+                return Mock(returncode=1, communicate=AsyncMock(return_value=(events, stderr)))
+            Path(args[args.index("--output-last-message") + 1]).write_text(json.dumps(FINAL))
+            return Mock(returncode=0, communicate=AsyncMock(return_value=(b'{"type":"turn.completed"}', b"")))
+
+        unavailable = b'{"type":"turn.failed","error":{"message":"HTTP 503"}}'
+        for events, stderr, reason in (
+            (b'{"type":"item.started","item":{"type":"command_execution"}}\n' + unavailable, b"", "자체 도구"),
+            (b'{"type":"item.completed","item":{"type":"agent_message","text":"HTTP 403"}}\n' + unavailable,
+             b"", None),
+            (b'{"type":"item.completed","item":{"type":"reasoning","text":"HTTP 403"}}\n' + unavailable,
+             b"", None),
+            (b'{"type":"turn.failed","error":{"message":"HTTP 403"}}', b"", "인증"),
+            (b'{"type":"error","message":"HTTP 503"}', b"", None),
+            (b"", b"dns error: Name or service not known (NXDOMAIN)", "서버 주소"),
+            (b"", b"Temporary failure in name resolution", None),
+        ):
+            with self.subTest(events=events, stderr=stderr), \
+                    patch("src.codex_adapter.asyncio.create_subprocess_exec", side_effect=start) as cli, \
+                    patch("src.agent.CONNECTION_DELAYS", (0,) * 5):
+                await self.check_model_failure(self.model, reason)
+                self.assertEqual(cli.await_count, 1 if reason else 2)
+
     async def test_cli_recovers_from_disconnect_and_invalid_json(self):
         completed = b'{"type":"turn.completed"}'
         responses = iter([b"connection reset", b"HTTP 503", b"HTTP 429", b"", b"{", json.dumps(FINAL).encode()])

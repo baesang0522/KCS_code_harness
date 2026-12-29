@@ -18,9 +18,11 @@ def cli_failure(stderr):
          "AI 실행기 인증에 실패했어. 로그인 상태와 사용 권한을 확인해 줘."),
         ("usage_limit", r"quota|usage[_ ]limit",
          "AI 실행기 사용 한도를 초과했어. 사용량과 재개 가능 시간을 확인해 줘."),
-        ("configuration", r"\b(?:400|404)\b|invalid (?:url|model)|model_not_found|certificate|unsupported model",
+        ("configuration", r"\b(?:400|404)\b|invalid (?:url|model)|model_not_found|certificate|unsupported model"
+                          r"|nxdomain|name or service not known",
          "AI 실행기 서버 주소·모델·인증서 설정을 확인해 줘."),
         ("connection", r"connection (?:refused|reset|closed)|could not resolve|failed to connect|dns error"
+                       r"|temporary failure in name resolution"
                        r"|error sending request|timed? ?out|stream disconnected|rate[_ -]?limit"
                        r"|\b(?:408|429|500|502|503|504)\b",
          "AI 실행기 연결에 실패했어. 네트워크와 서비스 연결 상태를 확인해 줘."),
@@ -90,26 +92,29 @@ class CodexModel(ActionModel):
                 await process.communicate()
                 raise
 
-            if process.returncode != 0:
-                reason, message = cli_failure(stderr + events)
-                if reason == "connection":
-                    raise ModelConnectionError(message)
-                raise RuntimeError(message)
-
             try:
                 completed = False
+                failure = b""
                 for line in events.splitlines():
                     event = json.loads(line)
                     if event["type"] == "turn.completed":
                         completed = True
+                    elif event["type"] in ("error", "turn.failed"):
+                        failure = line
                     elif event["type"].startswith("item."):
                         kind = event["item"]["type"]
                         if kind not in {"agent_message", "reasoning"}:
                             raise RuntimeError("Codex 자체 도구 사용이 감지되어 응답을 거부했습니다.")
-                if not completed:
-                    raise RuntimeError("Codex 실행 완료를 확인할 수 없습니다.")
             except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
                 raise RuntimeError("Codex의 실행 기록 형식이 올바르지 않습니다.") from error
+
+            if process.returncode != 0:
+                reason, message = cli_failure(stderr + b"\n" + failure)
+                if reason == "connection":
+                    raise ModelConnectionError(message)
+                raise RuntimeError(message)
+            if not completed:
+                raise RuntimeError("Codex 실행 완료를 확인할 수 없습니다.")
 
             try:
                 return json.loads(output_path.read_text(encoding="utf-8"))
