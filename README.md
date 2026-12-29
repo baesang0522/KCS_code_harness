@@ -4,6 +4,19 @@ Java·Python 프로젝트를 읽고 오류 원인 후보를 파일 경로, 함�
 
 질문과 도구가 읽은 코드는 선택한 모델 서버로 전송된다. 비밀값을 자동으로 제거하지 않으므로 전송이 허용된 프로젝트만 사용한다.
 
+## macOS 개발·테스트
+
+uv를 설치하고 저장소 루트에서 실행한다. 첫 실행 시 uv가 Python 3.12와 의존성을 준비하므로 인터넷 연결이 필요할 수 있다.
+
+```sh
+./Start.command --check  # 모델 서버 연결 없이 환경 점검
+./Start.command          # 서버 선택 후 대화 시작
+```
+
+처음에는 OpenAI 호환 서버 주소(예: `http://localhost:8000`)를 입력하고, 모델이 여러 개면 번호를 고른다. 프로젝트 폴더를 터미널에 끌어놓고 Enter를 누른 뒤 [질문](#대화-방법)을 입력한다. 주소와 모델은 `scripts/server.json`에 저장된다. 변경하려면 `./Start.command --setup`을 실행한다.
+
+Windows와 같은 서버 API를 사용한다. Codex 로그인이나 Windows 배포본은 필요 없다.
+
 ## 내부망 Windows x64
 
 ### 배포본 선택
@@ -39,7 +52,7 @@ Embedded부터 확인한 뒤 Existing Python에서도 같은 서버·모델·테
 
 Python 3.12로 `python scripts/build_windows.py`를 실행하면 두 ZIP이 생성된다. `--server https://llm.intra`를 붙이면 주소 입력도 생략한다. 빌드 시 공식 Python 3.12.10 Windows 내장판과 `uv.lock`의 실행 의존성을 받아 SHA-256 검증 후 `dist/.cache`에 보관한다.
 
-`scripts/windows/`에는 `Start.cmd`, `launch.py`와 공통 안내문 원본이 있다. 빌드할 때 ZIP에 포함하므로 내부망에는 ZIP만 가져간다.
+빌드 스크립트가 공통 실행기 `scripts/launch.py`와 `scripts/windows/`의 Windows 실행 스크립트 및 안내문을 ZIP에 넣는다. 내부망에는 ZIP만 가져간다.
 
 ## 외부 개발용 Codex 실행
 
@@ -69,7 +82,7 @@ PowerShell에서는 `Get-Content -Raw -Encoding UTF8 error.log | uv run kcs-code
 
 ## 대화 방법
 
-Windows `Start.cmd`와 외부 CLI의 대화 모드에서 한 줄씩 입력한다. 최종 답변 뒤에는 같은 프로젝트와 대화 이력으로 후속 질문을 받는다. 실행 중 입력은 추가 지시로, 모델이 질문한 뒤의 입력은 그 질문에 대한 답변으로 처리한다.
+macOS `Start.command`, Windows `Start.cmd`, 외부 Codex CLI의 대화 모드에서 한 줄씩 입력한다. 최종 답변 뒤에는 같은 프로젝트와 대화 이력으로 후속 질문을 받는다. 실행 중 입력은 추가 지시로, 모델이 질문한 뒤의 입력은 그 질문에 대한 답변으로 처리한다.
 
 - `/cancel`로 현재 요청을 취소한다. 취소나 실패 뒤에도 새 요청을 입력할 수 있다.
 - 통신 오류로 자동 재시도 5회를 소진하면 `/retry`로 같은 단계에서 다시 시도하거나 `/cancel`로 취소한다. 새 지시를 입력하면 그 내용을 반영해 다시 판단한다.
@@ -78,7 +91,7 @@ Windows `Start.cmd`와 외부 CLI의 대화 모드에서 한 줄씩 입력한다
 ## 동작과 제한
 
 - KCS가 조회 도구 8개만 실행한다. 숨김 경로, 제외 폴더, 링크와 프로젝트 외부 경로는 차단한다. 도구 이름은 표준 오류로, 최종 답변은 표준 출력으로 보낸다.
-- 모델 호출마다 임시 폴더에서 `codex exec`를 실행한다. 사용자 설정을 불러오지 않으며 모델은 `--model`로 지정할 수 있다. 개발 검증에 사용한 CLI 버전은 0.177.4다.
+- 외부 Codex CLI는 모델 호출마다 임시 폴더에서 `codex exec`를 실행한다. 사용자 설정을 불러오지 않으며 모델은 `--model`로 지정할 수 있다. 개발 검증에 사용한 CLI 버전은 0.177.4다.
 - 한 번에 요청 하나를 처리한다. 호출별 제한 시간은 120초이며 반복 시 경고만 한다. 취소 후에도 이미 전송된 요청은 서버에서 계속 처리될 수 있다.
 
 ## 검증

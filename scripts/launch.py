@@ -1,12 +1,17 @@
-"""압축을 푼 배포 폴더에서 Start.cmd로 실행한다."""
+"""Windows 배포본과 macOS 개발 환경에서 공유하는 서버 실행기."""
 
 import argparse
 import json
+import shlex
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = ROOT / "server.json"
+if sys.platform == "win32":
+    CHECK, SETUP = "Check.cmd", "Setup.cmd"
+else:
+    CHECK, SETUP = "./Start.command --check", "./Start.command --setup"
 
 
 def connect(setup):
@@ -16,7 +21,7 @@ def connect(setup):
     if not setup and CONFIG.exists():
         settings = json.loads(CONFIG.read_text(encoding="utf-8-sig"))
         if not isinstance(settings, dict) or not isinstance(settings.get("server"), str):
-            raise ValueError("server.json을 읽지 못했어. Setup.cmd로 다시 설정해 줘.")
+            raise ValueError(f"server.json을 읽지 못했어. {SETUP} 명령으로 다시 설정해 줘.")
     base = api_base(settings.get("server") or input("내부 LLM 주소 (예: http://llm.intra:8000) > "))
     print(f"연결할 서버  {base}")
     models = list_models(base)
@@ -46,7 +51,8 @@ def main():
     args = parser.parse_args()
     if sys.version_info[:2] != (3, 12) or sys.maxsize <= 2**32:
         raise RuntimeError("64비트 Python 3.12가 필요해.")
-    sys.path[:0] = [str(ROOT), str(ROOT / "vendor")]
+    if sys.platform == "win32":
+        sys.path[:0] = [str(ROOT), str(ROOT / "vendor")]
     import sqlite3
     from src.tools.structure import outline_file
     from src.terminal import chat
@@ -55,7 +61,7 @@ def main():
     with TemporaryDirectory() as directory:
         Path(directory, "Check.java").write_text("class Check {}", encoding="utf-8")
         if outline_file(directory, "Check.java")["status"] != "ok":
-            raise RuntimeError("Java 파서 초기화 실패. 배포본을 새 폴더에 다시 풀어 줘.")
+            raise RuntimeError("Java 파서 초기화 실패. tree-sitter와 tree-sitter-java 설치를 확인해 줘.")
     print(f"KCS 읽기 전용 | Python {sys.version.split()[0]} | SQLite {sqlite3.sqlite_version} | Java 파서 OK")
     if args.check:
         return
@@ -65,6 +71,11 @@ def main():
         return
     print("질문과 조회한 코드가 위 서버로 전송돼. 전송이 허용된 프로젝트만 선택해 줘.")
     project = input("분석할 프로젝트 폴더 (끌어놓기 가능) > ").strip().strip('"')
+    # macOS 터미널은 끌어놓은 경로의 공백 등을 역슬래시로 이스케이프한다.
+    if sys.platform == "darwin" and not Path(project).is_dir():
+        paths = shlex.split(project)
+        if len(paths) == 1:
+            project = paths[0]
     if not project or not Path(project).is_dir():
         raise ValueError("프로젝트 폴더 경로를 확인해 줘.")
     chat(Path(project), model)
@@ -76,4 +87,4 @@ if __name__ == "__main__":
     except (KeyboardInterrupt, EOFError):
         sys.exit("실행을 취소했어.")
     except (ImportError, OSError, ValueError, RuntimeError) as error:
-        sys.exit(f"KCS 실행 실패  {error}\n설치는 Check.cmd, 서버 설정은 Setup.cmd에서 확인해 줘.")
+        sys.exit(f"KCS 실행 실패  {error}\n설치 확인은 {CHECK}, 서버 설정은 {SETUP} 명령을 사용해 줘.")

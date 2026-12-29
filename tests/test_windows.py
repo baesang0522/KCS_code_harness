@@ -13,8 +13,7 @@ from threading import Event
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from scripts import build_windows
-from scripts.windows import launch
+from scripts import build_windows, launch
 from src.models.server import ServerModel, api_base
 from src.terminal import chat
 
