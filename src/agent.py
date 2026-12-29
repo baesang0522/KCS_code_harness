@@ -1,82 +1,11 @@
 import asyncio
-import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from src.config import MAX_LOG_CHARS
-from src.harness.session import Session, StepState, TurnState
-from src.models.actions import ModelConnectionError, ModelFormatError, parse_question
-from src.prompts import FORMAT_RETRY, REPEAT_WARNING, SYSTEM
+from src.graph.builder import run_graph
+from src.harness.session import Session, TurnState
 from src.tools.files import resolve_project_path
-from src.tools.registry import DEFINITIONS, run_tool
-
-
-CONNECTION_DELAYS = (1, 2, 4, 8, 16)
-
-
-def _run_tool(turn, root, name, arguments):
-    if turn.cancel_requested:
-        raise asyncio.CancelledError
-    return run_tool(root, name, arguments)
-
-
-def _tool_messages(name, arguments, result):
-    return (
-        {"role": "assistant", "name": name, "arguments": arguments},
-        {"role": "tool", "name": name, "content": result},
-    )
-
-
-def _question_messages(question, reply):
-    return (
-        {"role": "assistant", "content": question},
-        {"role": "user", "content": reply},
-    )
-
-
-def _instructions(inputs):
-    return [{"role": "user", "content": text} for text in inputs]
-
-
-def _history(session):
-    messages = [{"role": "system", "content": SYSTEM}]
-    for turn in session.turns:
-        messages.append({"role": "user", "content": turn.request})
-        inputs = turn.inputs
-        applied = 0
-        for step in turn.steps:
-            messages.extend(_instructions(inputs[applied:step.input_count]))
-            applied = step.input_count
-            result = step.result
-            if step.action and isinstance(result, dict):
-                messages.extend(_tool_messages(*step.action, result))
-            elif step.action and step.action[0] == "ask_user" and step.state == StepState.COMPLETED:
-                messages.extend(_question_messages(parse_question(step.action[1]), result))
-        messages.extend(_instructions(inputs[applied:]))
-        if turn.final_answer is not None:
-            messages.append({"role": "assistant", "content": turn.final_answer})
-    return messages
-
-
-async def _infer(step, model, messages, progress, manual_retry):
-    prompt = messages
-    while step.state == StepState.INFERRING:
-        try:
-            return await step.wait_for_call(model.ainvoke(prompt.copy(), DEFINITIONS))
-        except ModelFormatError as error:
-            if step.format_retries >= 2:
-                raise
-            step.retry_format()
-            prompt = [*messages, {"role": "system", "content": FORMAT_RETRY.format(error=error)}]
-        except (ModelConnectionError, ConnectionError, TimeoutError):
-            if step.connection_retries < len(CONNECTION_DELAYS):
-                await step.wait_for_retry(CONNECTION_DELAYS[step.connection_retries])
-            elif manual_retry:
-                if progress:
-                    progress("모델 연결 실패. 수동 재시도 또는 취소를 기다립니다.")
-                await step.wait_for_retry(None)
-            else:
-                raise
 
 
 async def analyze(root: Path, request: str, model, *, progress=None) -> str:
@@ -95,50 +24,11 @@ async def run_turn(session: Session, request: str, model,
     root = resolve_project_path(session.project, ".")
     turn = session.start_turn(request)
     try:
-        messages = _history(session)
-        applied = 0
-        while True:
-            step = turn.start_step()
-            step.infer()
-            messages.extend(_instructions(turn.inputs[applied:step.input_count]))
-            applied = step.input_count
-            action = await _infer(step, model, messages, progress, manual_retry)
-            if step.state == StepState.SUPERSEDED:
-                continue
-            name, arguments = action["name"], action["arguments"]
-            step.decide(name, arguments)
-            if step.state == StepState.SUPERSEDED or not step.execute():
-                continue
-            if name == "final_answer":
-                step.complete(action["answer"])
-                if step.state == StepState.SUPERSEDED:
-                    continue
-                return turn.final_answer
-            if name == "ask_user":
-                question = parse_question(arguments)
-                if ask_user is None:
-                    raise RuntimeError(f"추가 답변이 필요합니다. 요청에 답변을 포함해 다시 시도하세요. {question}")
-                await step.wait_for_call(ask_user(question))
-                messages.extend(_question_messages(question, step.result))
-                continue
-
-            if progress:
-                progress(name)
-            result = await step.wait_for_call(asyncio.to_thread(_run_tool, turn, root, name, arguments))
-            if "error" in result:
-                step.fail(result)
-            else:
-                step.complete(result)
-            call, response = _tool_messages(name, arguments, result)
-            try:
-                args = json.loads(arguments)
-            except (ValueError, RecursionError):
-                args = arguments
-            key = json.dumps([name, args, result], sort_keys=True, ensure_ascii=False)
-            if turn.repeated(key):
-                response["warning"] = REPEAT_WARNING
-            messages.extend([call, response])
+        await run_graph(session, turn, root, model, ask_user, progress, manual_retry)
+        return turn.final_answer
     except (asyncio.CancelledError, Exception) as error:
+        if turn.state == TurnState.COMPLETED:
+            raise
         if turn.cancel_requested or isinstance(error, asyncio.CancelledError):
             if turn.state != TurnState.CANCELLED:
                 turn.cancel()

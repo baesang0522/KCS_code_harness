@@ -1,0 +1,55 @@
+import json
+
+from src.harness.session import StepState
+from src.models.actions import parse_question
+from src.prompts import REPEAT_WARNING, SYSTEM
+
+
+def _tool_messages(name, arguments, result):
+    return (
+        {"role": "assistant", "name": name, "arguments": arguments},
+        {"role": "tool", "name": name, "content": result},
+    )
+
+
+def question_messages(question, reply):
+    return (
+        {"role": "assistant", "content": question},
+        {"role": "user", "content": reply},
+    )
+
+
+def instructions(inputs):
+    return [{"role": "user", "content": text} for text in inputs]
+
+
+def history(session):
+    messages = [{"role": "system", "content": SYSTEM}]
+    for turn in session.turns:
+        messages.append({"role": "user", "content": turn.request})
+        inputs = turn.inputs
+        applied = 0
+        for step in turn.steps:
+            messages.extend(instructions(inputs[applied:step.input_count]))
+            applied = step.input_count
+            result = step.result
+            if step.action and isinstance(result, dict):
+                messages.extend(_tool_messages(*step.action, result))
+            elif step.action and step.action[0] == "ask_user" and step.state == StepState.COMPLETED:
+                messages.extend(question_messages(parse_question(step.action[1]), result))
+        messages.extend(instructions(inputs[applied:]))
+        if turn.final_answer is not None:
+            messages.append({"role": "assistant", "content": turn.final_answer})
+    return messages
+
+
+def record_tool(messages, turn, name, arguments, result):
+    call, response = _tool_messages(name, arguments, result)
+    try:
+        args = json.loads(arguments)
+    except (ValueError, RecursionError):
+        args = arguments
+    key = json.dumps([name, args, result], sort_keys=True, ensure_ascii=False)
+    if turn.repeated(key):
+        response["warning"] = REPEAT_WARNING
+    messages.extend([call, response])

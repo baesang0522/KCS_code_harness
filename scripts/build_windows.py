@@ -17,6 +17,8 @@ EMBED = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zi
 EMBED_HASH = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
 SOURCES = (
     "__init__.py", "agent.py", "config.py", "terminal.py",
+    "graph/__init__.py", "graph/builder.py", "graph/messages.py", "graph/nodes/__init__.py",
+    "graph/routes.py", "graph/state.py",
     "harness/__init__.py", "harness/session.py",
     "models/__init__.py", "models/actions.py", "models/server.py",
     "prompts/__init__.py", "prompts/system.yml", "prompts/actions.yml", "prompts/codex.yml",
@@ -42,20 +44,23 @@ def download(url, digest):
 def windows_wheels():
     packages = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]
     by_name = {pkg["name"]: pkg for pkg in packages}
-    needed = {"pydantic", "pyyaml", "tree-sitter", "tree-sitter-java"}
+    needed = {"langgraph", "pydantic", "pyyaml", "tree-sitter", "tree-sitter-java"}
     done = set()
     while needed:
         name = min(needed)
         needed.remove(name)
         pkg = by_name[name]
-        wheels = [w for w in pkg["wheels"] if w["url"].endswith(
-            ("-py3-none-any.whl", "-cp312-cp312-win_amd64.whl", "-cp39-abi3-win_amd64.whl")
-        )]
-        if len(wheels) != 1:
+        for suffix in ("-cp312-cp312-win_amd64.whl", "-cp39-abi3-win_amd64.whl",
+                       "-py3-none-any.whl", "-py2.py3-none-any.whl"):
+            wheels = [w for w in pkg["wheels"] if w["url"].endswith(suffix)]
+            if len(wheels) == 1:
+                yield wheels[0]
+                break
+        else:
             raise ValueError(f"Windows x64 Python 3.12용 wheel을 확인해 줘. {name}")
-        yield wheels[0]
         done.add(name)
-        needed.update(dep["name"] for dep in pkg.get("dependencies", []) if dep["name"] not in done)
+        needed.update(dep["name"] for dep in pkg.get("dependencies", [])
+                      if dep["name"] not in done and dep.get("marker") != "sys_platform == 'emscripten'")
 
 
 def build(server=None):
@@ -83,9 +88,11 @@ def build(server=None):
         for wheel in windows_wheels():
             path = download(wheel["url"], wheel["hash"].removeprefix("sha256:"))
             with ZipFile(path) as archive:
-                if any(".data/" in name for name in archive.namelist()):
+                # jsonpointer 등의 독립 CLI는 vendor에서 사용하지 않는다.
+                members = [name for name in archive.namelist() if ".data/scripts/" not in name]
+                if any(".data/" in name for name in members):
                     raise ValueError(f"별도 설치 경로가 필요한 wheel {path.name}")
-                archive.extractall(app / "vendor")
+                archive.extractall(app / "vendor", members)
 
         for variant in ("existing-python", "embedded"):
             if variant == "embedded":
