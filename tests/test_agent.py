@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from src.agent import DEFINITIONS, SYSTEM, analyze, run_tool, run_turn
 from src.codex_adapter import CodexModel
+from src.config import MAX_PAGE_ITEMS, MAX_READ_LINES
 from src.server import ServerModel
 from src.session import Session, StepState, TurnState
 
@@ -157,10 +158,19 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         ])
 
     async def test_fresh_session_can_answer_immediately(self):
+        self.assertIn(f"최대 {MAX_READ_LINES}줄, 목록은 {MAX_PAGE_ITEMS}개", SYSTEM)
         for model in (self.model, ServerModel("llm", "only")):
             model._execute = AsyncMock(return_value=dict(FINAL, answer="안녕"))
             await run_turn(self.session, "이전 요청", model)
             self.assertEqual(await analyze(self.root, "안녕", model), "안녕")
+            prompt = model._execute.await_args.args[0]
+            rules = prompt.split("\n", 1)[0]
+            self.assertIn('{"question":"질문 내용"}', rules)
+            self.assertIn("arguments를 '{}'로", rules)
+            if model is self.model:
+                self.assertTrue(rules.startswith("Codex 자체 도구·셸·검색·파일을 사용하지 않는다. conversation"))
+            else:
+                self.assertNotIn("Codex", prompt)
             self.assertEqual(conversation(model._execute.await_args), [
                 {"role": "system", "content": SYSTEM}, {"role": "user", "content": "안녕"},
             ])

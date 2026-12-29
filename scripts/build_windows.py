@@ -36,7 +36,7 @@ def download(url, digest):
 def windows_wheels():
     packages = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]
     by_name = {pkg["name"]: pkg for pkg in packages}
-    needed = {"pydantic", "tree-sitter", "tree-sitter-java"}
+    needed = {"pydantic", "pyyaml", "tree-sitter", "tree-sitter-java"}
     done = set()
     while needed:
         name = min(needed)
@@ -56,9 +56,11 @@ def build(server=None):
     DIST.mkdir(exist_ok=True)
     with TemporaryDirectory() as tmp:
         app = Path(tmp) / "KCS"
-        (app / "src").mkdir(parents=True)
+        (app / "src" / "prompts").mkdir(parents=True)
         for name in MODULES:
             shutil.copyfile(ROOT / "src" / f"{name}.py", app / "src" / f"{name}.py")
+        for name in ("__init__.py", "system.yml", "actions.yml", "codex.yml"):
+            shutil.copyfile(ROOT / "src" / "prompts" / name, app / "src" / "prompts" / name)
         templates = ROOT / "scripts" / "windows"
         shutil.copyfile(templates / "launch.py", app / "launch.py")
         guide = (templates / "README.txt").read_text(encoding="utf-8")

@@ -11,7 +11,9 @@ from queue import Queue
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import patch
+from zipfile import ZipFile
 
+from scripts import build_windows
 from scripts.windows import launch
 from src.server import ServerModel, api_base
 from src.terminal import chat
@@ -24,6 +26,23 @@ class WindowsSetupTests(unittest.TestCase):
         self.config = Path(temp.name) / "server.json"
         self.enterContext(patch.object(launch, "CONFIG", self.config))
         self.enterContext(redirect_stdout(StringIO()))
+
+    def test_both_archives_include_prompts_and_pyyaml(self):
+        root = self.config.parent
+        with ZipFile(root / "empty.zip", "w"), ZipFile(root / "pyyaml.zip", "w") as wheel:
+            wheel.writestr("yaml/__init__.py", "")
+
+        def download(url, digest):
+            return root / ("pyyaml.zip" if "/pyyaml-" in url else "empty.zip")
+
+        with patch.object(build_windows, "DIST", root), patch.object(build_windows, "download", download):
+            build_windows.build()
+        for variant in ("existing-python", "embedded"):
+            with self.subTest(variant=variant), ZipFile(root / f"KCS-win-x64-{variant}.zip") as archive:
+                self.assertIn("KCS/vendor/yaml/__init__.py", archive.namelist())
+                for name in ("__init__.py", "system.yml", "actions.yml", "codex.yml"):
+                    self.assertEqual(archive.read(f"KCS/src/prompts/{name}"),
+                                     (build_windows.ROOT / "src" / "prompts" / name).read_bytes())
 
     def test_first_connection_selects_only_model_and_remembers_address(self):
         with patch("src.server.list_models", return_value=["only"]), patch(
