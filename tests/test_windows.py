@@ -58,6 +58,10 @@ with patch("src.models.server.list_models", return_value=["only"]):
                 self.assertEqual(json.loads(archive.read("KCS/server.json")), {"server": "https://llm.intra/v1"})
                 self.assertIn("KCS/vendor/yaml/__init__.py", archive.namelist())
                 self.assertNotIn("KCS/src/models/codex_adapter.py", archive.namelist())
+                self.assertNotIn("KCS/src/session.py", archive.namelist())
+                for name in ("__init__.py", "session.py"):
+                    self.assertEqual(archive.read(f"KCS/src/harness/{name}"),
+                                     (build_windows.ROOT / "src" / "harness" / name).read_bytes())
                 for name in ("__init__.py", "system.yml", "actions.yml", "codex.yml"):
                     self.assertEqual(archive.read(f"KCS/src/prompts/{name}"),
                                      (build_windows.ROOT / "src" / "prompts" / name).read_bytes())

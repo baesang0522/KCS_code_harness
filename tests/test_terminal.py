@@ -40,7 +40,7 @@ class TerminalTests(unittest.TestCase):
     def test_single_request_fails_without_waiting_for_answer_or_retry(self):
         with patch.object(sys, "argv", ["kcs", ".", "질문"]), patch("builtins.input") as read, \
                 patch("src.agent.CONNECTION_DELAYS", (0,) * 5), \
-                patch("src.session.Step.wait_connection", side_effect=AssertionError) as wait:
+                patch("src.harness.session.Step.wait_connection", side_effect=AssertionError) as wait:
             self.model.side_effect = [ASK] + [TimeoutError()] * 6
             for reason in ("대상?", "시간이 초과"):
                 with self.assertRaises(SystemExit) as error:

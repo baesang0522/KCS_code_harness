@@ -16,7 +16,8 @@ DIST = ROOT / "dist"
 EMBED = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
 EMBED_HASH = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
 SOURCES = (
-    "__init__.py", "agent.py", "config.py", "session.py", "terminal.py",
+    "__init__.py", "agent.py", "config.py", "terminal.py",
+    "harness/__init__.py", "harness/session.py",
     "models/__init__.py", "models/actions.py", "models/server.py",
     "prompts/__init__.py", "prompts/system.yml", "prompts/actions.yml", "prompts/codex.yml",
     "tools/__init__.py", "tools/registry.py", "tools/files.py", "tools/languages.py",

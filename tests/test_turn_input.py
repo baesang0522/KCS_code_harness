@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 from src.agent import run_turn
-from src.session import Session, Step, StepState, TurnState
+from src.harness.session import Session, Step, StepState, TurnState
 
 
 FINAL = {"name": "final_answer", "arguments": "{}", "answer": "새 결론"}
