@@ -1,7 +1,5 @@
 import json
 
-from src.prompts import ACTIONS
-
 
 class ModelFormatError(RuntimeError):
     """모델에 형식 수정을 요청할 수 있는 응답 오류."""
@@ -28,6 +26,9 @@ class ActionModel:
     prefix = ""
 
     async def ainvoke(self, messages, tools):
+        # Windows 빌드에서 서버 주소만 검증할 때는 PyYAML이 필요 없어야 한다.
+        from src.prompts import ACTIONS
+
         names = [tool["name"] for tool in tools]
         names.extend(["ask_user", "final_answer"])
         schema = {

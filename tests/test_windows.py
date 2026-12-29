@@ -32,13 +32,23 @@ class WindowsSetupTests(unittest.TestCase):
         with ZipFile(root / "empty.zip", "w"), ZipFile(root / "pyyaml.zip", "w") as wheel:
             wheel.writestr("yaml/__init__.py", "")
 
-        def download(url, digest):
-            return root / ("pyyaml.zip" if "/pyyaml-" in url else "empty.zip")
+        script = """
+import sys
+from pathlib import Path
+from scripts import build_windows
 
-        with patch.object(build_windows, "DIST", root), patch.object(build_windows, "download", download):
-            build_windows.build()
+def download(url, digest):
+    return build_windows.DIST / ("pyyaml.zip" if "/pyyaml-" in url else "empty.zip")
+
+build_windows.DIST = Path(sys.argv[1])
+build_windows.download = download
+build_windows.build("https://llm.intra")
+"""
+        subprocess.run([sys.executable, "-E", "-S", "-B", "-c", script, str(root)],
+                       cwd=build_windows.ROOT, check=True, stdout=subprocess.DEVNULL)
         for variant in ("existing-python", "embedded"):
             with self.subTest(variant=variant), ZipFile(root / f"KCS-win-x64-{variant}.zip") as archive:
+                self.assertEqual(json.loads(archive.read("KCS/server.json")), {"server": "https://llm.intra/v1"})
                 self.assertIn("KCS/vendor/yaml/__init__.py", archive.namelist())
                 for name in ("__init__.py", "system.yml", "actions.yml", "codex.yml"):
                     self.assertEqual(archive.read(f"KCS/src/prompts/{name}"),
