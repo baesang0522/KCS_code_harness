@@ -1,8 +1,8 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from src.analysis import collect_error_context
-from src.structure import find_enclosing_symbol
+from src.tools.analysis import collect_error_context
+from src.tools.structure import find_enclosing_symbol
 
 
 def collect_one(root, filename, line):

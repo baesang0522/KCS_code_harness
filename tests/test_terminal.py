@@ -8,7 +8,7 @@ from queue import Queue
 from unittest.mock import patch
 
 from src.__main__ import main
-from src.codex_adapter import CodexModel
+from src.models.codex_adapter import CodexModel
 
 
 FINAL = {"name": "final_answer", "arguments": "{}", "answer": "완료"}

@@ -3,8 +3,8 @@ from itertools import islice
 from pathlib import Path
 
 from src.config import MAX_PAGE_ITEMS, MAX_STRUCTURE_BYTES
-from src.files import resolve_project_path
-from src.languages import detect_language
+from src.tools.files import resolve_project_path
+from src.tools.languages import detect_language
 
 
 _JAVA_KINDS = {

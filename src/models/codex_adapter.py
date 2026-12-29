@@ -6,7 +6,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from src.actions import ActionModel, ModelConnectionError, ModelFormatError
+from src.models.actions import ActionModel, ModelConnectionError, ModelFormatError
 from src.prompts import CODEX_PREFIX
 
 

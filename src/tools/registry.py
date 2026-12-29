@@ -3,10 +3,10 @@ from pathlib import Path
 
 from pydantic import ConfigDict, ValidationError, create_model
 
-from src.analysis import collect_error_context
-from src.files import find_files, list_directory, read_file, search_text
-from src.logs import parse_error_log
-from src.structure import find_enclosing_symbol, outline_file
+from src.tools.analysis import collect_error_context
+from src.tools.files import find_files, list_directory, read_file, search_text
+from src.tools.logs import parse_error_log
+from src.tools.structure import find_enclosing_symbol, outline_file
 
 
 def _input_schema(tool):

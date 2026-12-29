@@ -2,9 +2,9 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from src.analysis import collect_error_context
 from src.config import MAX_PREVIEW_CHARS, MAX_RESULT_CHARS
-from src.files import read_file, search_text
+from src.tools.analysis import collect_error_context
+from src.tools.files import read_file, search_text
 
 
 class LongLineTests(unittest.TestCase):

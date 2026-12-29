@@ -3,12 +3,12 @@ import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from src.actions import ModelConnectionError, ModelFormatError, parse_question
 from src.config import MAX_LOG_CHARS
-from src.files import resolve_project_path
+from src.models.actions import ModelConnectionError, ModelFormatError, parse_question
 from src.prompts import FORMAT_RETRY, REPEAT_WARNING, SYSTEM
 from src.session import Session, StepState, TurnState
-from src.tools import DEFINITIONS, run_tool
+from src.tools.files import resolve_project_path
+from src.tools.registry import DEFINITIONS, run_tool
 
 
 CONNECTION_DELAYS = (1, 2, 4, 8, 16)
