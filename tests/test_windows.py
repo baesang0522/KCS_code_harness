@@ -11,7 +11,9 @@ from queue import Queue
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import patch
+from zipfile import ZipFile
 
+from scripts import build_windows
 from scripts.windows import launch
 from src.server import ServerModel, api_base
 from src.terminal import chat
@@ -24,6 +26,33 @@ class WindowsSetupTests(unittest.TestCase):
         self.config = Path(temp.name) / "server.json"
         self.enterContext(patch.object(launch, "CONFIG", self.config))
         self.enterContext(redirect_stdout(StringIO()))
+
+    def test_both_archives_include_prompts_and_pyyaml(self):
+        root = self.config.parent
+        with ZipFile(root / "empty.zip", "w"), ZipFile(root / "pyyaml.zip", "w") as wheel:
+            wheel.writestr("yaml/__init__.py", "")
+
+        script = """
+import sys
+from pathlib import Path
+from scripts import build_windows
+
+def download(url, digest):
+    return build_windows.DIST / ("pyyaml.zip" if "/pyyaml-" in url else "empty.zip")
+
+build_windows.DIST = Path(sys.argv[1])
+build_windows.download = download
+build_windows.build("https://llm.intra")
+"""
+        subprocess.run([sys.executable, "-E", "-S", "-B", "-c", script, str(root)],
+                       cwd=build_windows.ROOT, check=True, stdout=subprocess.DEVNULL)
+        for variant in ("existing-python", "embedded"):
+            with self.subTest(variant=variant), ZipFile(root / f"KCS-win-x64-{variant}.zip") as archive:
+                self.assertEqual(json.loads(archive.read("KCS/server.json")), {"server": "https://llm.intra/v1"})
+                self.assertIn("KCS/vendor/yaml/__init__.py", archive.namelist())
+                for name in ("__init__.py", "system.yml", "actions.yml", "codex.yml"):
+                    self.assertEqual(archive.read(f"KCS/src/prompts/{name}"),
+                                     (build_windows.ROOT / "src" / "prompts" / name).read_bytes())
 
     def test_first_connection_selects_only_model_and_remembers_address(self):
         with patch("src.server.list_models", return_value=["only"]), patch(

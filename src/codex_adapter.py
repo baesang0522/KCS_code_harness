@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from src.actions import ActionModel, ModelConnectionError, ModelFormatError
+from src.prompts import CODEX_PREFIX
 
 
 def cli_failure(stderr):
@@ -33,7 +34,7 @@ def cli_failure(stderr):
 
 
 class CodexModel(ActionModel):
-    prefix = "Codex 자체 도구·셸·검색·파일을 사용하지 않는다. "
+    prefix = CODEX_PREFIX
 
     def __init__(self, model=None, timeout_seconds=120, reasoning_effort=None):
         self.model = model
