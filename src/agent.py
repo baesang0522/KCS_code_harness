@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sys
 from collections.abc import Awaitable, Callable
@@ -6,7 +7,7 @@ from pathlib import Path
 from src.actions import parse_question
 from src.config import MAX_LOG_CHARS, MAX_PAGE_ITEMS, MAX_READ_LINES
 from src.files import resolve_project_path
-from src.session import Session, StepState
+from src.session import Session, StepState, TurnState
 from src.tools import DEFINITIONS, run_tool
 
 
@@ -32,16 +33,25 @@ def _question_messages(question, reply):
     )
 
 
+def _instructions(inputs):
+    return [{"role": "user", "content": text} for text in inputs]
+
+
 def _history(session):
     messages = [{"role": "system", "content": SYSTEM}]
     for turn in session.turns:
         messages.append({"role": "user", "content": turn.request})
+        inputs = turn.inputs
+        applied = 0
         for step in turn.steps:
+            messages.extend(_instructions(inputs[applied:step.input_count]))
+            applied = step.input_count
             result = step.result
             if step.action and isinstance(result, dict):
                 messages.extend(_tool_messages(*step.action, result))
             elif step.action and step.action[0] == "ask_user" and step.state == StepState.COMPLETED:
                 messages.extend(_question_messages(parse_question(step.action[1]), result))
+        messages.extend(_instructions(inputs[applied:]))
         if turn.final_answer is not None:
             messages.append({"role": "assistant", "content": turn.final_answer})
     return messages
@@ -52,37 +62,47 @@ async def analyze(root: Path, request: str, model) -> str:
 
 
 async def run_turn(session: Session, request: str, model,
-                   ask_user: Callable[[str], Awaitable[str]] | None = None) -> str:
-    root = resolve_project_path(session.project, ".")
+                   ask_user: Callable[[str], Awaitable[str]] | None = None) -> str | None:
+    """진행 중인 Turn에 입력을 전달하면 None, 새 요청이면 최종 답변을 반환한다."""
     if not request.strip() or len(request) > MAX_LOG_CHARS:
         raise ValueError(f"질문이나 오류 로그를 1~{MAX_LOG_CHARS}자로 입력하세요.")
+    if turn := session.active_turn:
+        turn.add_input(request)
+        return None
+    root = resolve_project_path(session.project, ".")
     turn = session.start_turn(request)
     try:
         messages = _history(session)
+        applied = 0
         while True:
             step = turn.start_step()
             step.infer()
-            action = await model.ainvoke(messages.copy(), DEFINITIONS)
+            messages.extend(_instructions(turn.inputs[applied:step.input_count]))
+            applied = step.input_count
+            action = await step.wait_for_call(model.ainvoke(messages.copy(), DEFINITIONS))
+            if step.state == StepState.SUPERSEDED:
+                continue
             name, arguments = action["name"], action["arguments"]
             step.decide(name, arguments)
-            if not step.execute():
+            if step.state == StepState.SUPERSEDED or not step.execute():
                 continue
             if name == "final_answer":
                 step.complete(action["answer"])
+                if step.state == StepState.SUPERSEDED:
+                    continue
                 return turn.final_answer
             if name == "ask_user":
                 question = parse_question(arguments)
                 if ask_user is None:
                     raise RuntimeError(f"추가 답변이 필요합니다. 요청에 답변을 포함해 다시 시도하세요. {question}")
-                reply = await ask_user(question)
-                if not isinstance(reply, str) or not reply.strip():
-                    raise ValueError("사용자 답변이 비어 있거나 형식이 올바르지 않습니다.")
-                turn.add_input(reply)
-                messages.extend(_question_messages(question, reply))
+                reply = await step.wait_for_call(ask_user(question))
+                if step.state == StepState.WAITING_USER:
+                    turn.add_input(reply)
+                messages.extend(_question_messages(question, step.result))
                 continue
 
             print(f"[KCS] {name}", file=sys.stderr, flush=True)
-            result = run_tool(root, name, arguments)
+            result = await step.wait_for_call(asyncio.to_thread(run_tool, root, name, arguments))
             if "error" in result:
                 step.fail(result)
             else:
@@ -96,6 +116,10 @@ async def run_turn(session: Session, request: str, model,
             if turn.repeated(key):
                 response["warning"] = "같은 요청과 결과가 반복됐습니다. 다른 접근을 검토하세요."
             messages.extend([call, response])
-    except Exception as error:
+    except (asyncio.CancelledError, Exception) as error:
+        if turn.cancel_requested or isinstance(error, asyncio.CancelledError):
+            if turn.state != TurnState.CANCELLED:
+                turn.cancel()
+            raise asyncio.CancelledError from error
         turn.fail(str(error))
         raise
