@@ -1,5 +1,6 @@
 """한 실행 루프에서 접수 순서대로 갱신하는 대화 상태."""
 
+import asyncio
 from copy import deepcopy
 from enum import StrEnum, auto
 from pathlib import Path
@@ -113,6 +114,8 @@ class Turn:
 
     def add_input(self, text: str):
         self._require_active()
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("사용자 입력이 비어 있거나 형식이 올바르지 않습니다.")
         if self.waiting == StepState.WAITING_USER:
             self.active_step._finish(StepState.COMPLETED, text)
         else:
@@ -136,6 +139,8 @@ class Turn:
     def request_cancel(self):
         self._require_active()
         self._cancel_requested = True
+        if self.active_step:
+            self.active_step._wake()
 
     def cancel(self):
         if self.state not in (TurnState.PENDING, TurnState.RUNNING):
@@ -154,6 +159,7 @@ class Step:
         self._result = None
         self._action = None
         self._started = False
+        self._interrupt = None
         self.input_count = 0
         self.format_retries = 0
         self.connection_retries = 0
@@ -178,6 +184,41 @@ class Step:
     def _finish(self, state, result=None):
         self._result = deepcopy(result)
         self._state = state
+        self._wake()
+
+    def _wake(self):
+        if self._interrupt is not None and not self._interrupt.done():
+            self._interrupt.set_result(None)
+
+    async def wait_for_call(self, call):
+        """취소나 직접 답변이 먼저 오면 호출의 늦은 결과를 버린다."""
+        async def invoke():
+            result = await call
+            # 대기 태스크가 재개되기 전에 들어오는 추가 지시와 순서를 보존한다.
+            if self.state == StepState.WAITING_USER and not self._turn.cancel_requested:
+                self._turn.add_input(result)
+            return result
+
+        loop = asyncio.get_running_loop()
+        self._interrupt = loop.create_future()
+        # 질문 대기 상태로 바뀐 같은 루프 차례에 콜백도 시작한다.
+        task = asyncio.Task(invoke(), loop=loop, eager_start=True)
+        try:
+            if not task.done() and not self._interrupt.done():
+                await asyncio.wait((task, self._interrupt), return_when=asyncio.FIRST_COMPLETED)
+            if self._turn.cancel_requested:
+                raise asyncio.CancelledError
+            if self.state == StepState.COMPLETED:
+                return self.result
+            if self.state == StepState.INFERRING and self._superseded():
+                return
+            return task.result()
+        finally:
+            self._interrupt = None
+            if not task.done():
+                task.cancel()
+            # 폐기한 호출에서 뒤늦게 발생한 예외도 회수한다.
+            task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
 
     def _superseded(self):
         if self.input_count != len(self._turn._inputs):
