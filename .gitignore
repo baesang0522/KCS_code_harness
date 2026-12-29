@@ -10,3 +10,4 @@ node_modules/
 .venv
 /dist/
 __pycache__/
+/scripts/server.json

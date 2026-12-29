@@ -72,7 +72,7 @@ def build(server=None):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / "src" / name, target)
         templates = ROOT / "scripts" / "windows"
-        shutil.copyfile(templates / "launch.py", app / "launch.py")
+        shutil.copyfile(ROOT / "scripts" / "launch.py", app / "launch.py")
         guide = (templates / "README.txt").read_text(encoding="utf-8")
         (app / "Start.cmd").write_text((templates / "Start.cmd").read_text(encoding="ascii"),
                                        encoding="ascii", newline="\r\n")
