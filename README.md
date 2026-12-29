@@ -65,7 +65,7 @@ uv run kcs-code-harness ../my-project
 uv run kcs-code-harness ../my-project < error.log
 ```
 
-PowerShell에서는 `Get-Content -Raw -Encoding UTF8 error.log | uv run kcs-code-harness ..\my-project`로 실행한다. 환경이 준비돼 있으면 `python -m src`로도 같은 인자를 전달할 수 있다.
+PowerShell에서는 `Get-Content -Raw -Encoding UTF8 error.log | uv run kcs-code-harness ..\my-project`로 실행한다. 환경이 준비돼 있으면 `python -m src.main`으로도 같은 인자를 전달할 수 있다.
 
 ## 대화 방법
 
