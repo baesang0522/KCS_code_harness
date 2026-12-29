@@ -120,8 +120,9 @@ class Turn:
             self.active_step._finish(StepState.COMPLETED, text)
         else:
             self._inputs.append(text)
-            if self.waiting == StepState.WAITING_CONNECTION:
-                self.active_step._finish(StepState.SUPERSEDED)
+            step = self.active_step
+            if step and (step.state == StepState.WAITING_CONNECTION or step._waiting_retry):
+                step._finish(StepState.SUPERSEDED)
 
     def repeated(self, key: str) -> bool:
         self._require_active()
@@ -160,6 +161,7 @@ class Step:
         self._action = None
         self._started = False
         self._interrupt = None
+        self._waiting_retry = False
         self.input_count = 0
         self.format_retries = 0
         self.connection_retries = 0
@@ -236,9 +238,32 @@ class Step:
         if not self._superseded():
             self._state = StepState.WAITING_CONNECTION
 
+    async def wait_for_retry(self, delay: float | None):
+        """자동 재시도 간격 또는 수동 재개를 기다리며 취소와 새 지시를 받는다."""
+        self._require(StepState.INFERRING)
+        if self._superseded():
+            return
+        if delay is None:
+            self.wait_connection()
+        self._waiting_retry = True
+        self._interrupt = asyncio.get_running_loop().create_future()
+        try:
+            await asyncio.wait_for(self._interrupt, delay)
+        except TimeoutError:
+            pass
+        finally:
+            self._interrupt = None
+            self._waiting_retry = False
+        if self._turn.cancel_requested:
+            raise asyncio.CancelledError
+        if delay is not None and self.state != StepState.SUPERSEDED:
+            self.retry_connection()
+
     def retry_connection(self):
         self._require(StepState.INFERRING, StepState.WAITING_CONNECTION)
         if not self._superseded():
+            if self.state == StepState.WAITING_CONNECTION:
+                self._wake()
             self.connection_retries += 1
             self._state = StepState.INFERRING
 
