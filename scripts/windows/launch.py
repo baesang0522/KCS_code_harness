@@ -1,7 +1,6 @@
 """압축을 푼 배포 폴더에서 Start.cmd로 실행한다."""
 
 import argparse
-import asyncio
 import json
 import sys
 from pathlib import Path
@@ -49,8 +48,8 @@ def main():
         raise RuntimeError("64비트 Python 3.12가 필요해.")
     sys.path[:0] = [str(ROOT), str(ROOT / "vendor")]
     import sqlite3
-    from src.agent import analyze
     from src.structure import outline_file
+    from src.terminal import chat
     from tempfile import TemporaryDirectory
 
     with TemporaryDirectory() as directory:
@@ -68,8 +67,7 @@ def main():
     project = input("분석할 프로젝트 폴더 (끌어놓기 가능) > ").strip().strip('"')
     if not project or not Path(project).is_dir():
         raise ValueError("프로젝트 폴더 경로를 확인해 줘.")
-    question = input("질문 > ")
-    print(asyncio.run(analyze(Path(project), question, model)))
+    chat(Path(project), model)
 
 
 if __name__ == "__main__":
