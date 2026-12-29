@@ -1,12 +1,14 @@
 """내부 OpenAI 호환 서버에만 연결하는 읽기 전용 모델 어댑터."""
 
 import asyncio
+import errno
 import json
 import os
-from http.client import HTTPConnection, HTTPException, HTTPSConnection
+import socket
+from http.client import HTTPConnection, HTTPException, HTTPSConnection, IncompleteRead
 from urllib.parse import urlsplit
 
-from src.actions import ActionModel
+from src.actions import ActionModel, ModelConnectionError, ModelFormatError
 
 
 def api_base(address: str) -> str:
@@ -34,15 +36,24 @@ def _request(base, endpoint, payload=None):
     try:
         client.request("GET" if body is None else "POST", url.path + endpoint, body, headers)
         response = client.getresponse()
+        if response.status in (408, 429, 500, 502, 503, 504):
+            raise ModelConnectionError(f"LLM 서버 {endpoint} 일시적 요청 실패 (HTTP {response.status}).")
         if response.status != 200:
             raise RuntimeError(f"LLM 서버 {endpoint} 요청 실패 (HTTP {response.status}). 주소와 인증 설정을 확인해 줘.")
-        return json.loads(response.read())
+        body = response.read()
     except (OSError, HTTPException) as error:
-        raise RuntimeError(f"LLM 서버에 연결하지 못했어. 주소와 네트워크를 확인해 줘. ({type(error).__name__})") from error
-    except ValueError as error:
-        raise RuntimeError("서버 응답이 JSON 형식인지 확인해 줘.") from error
+        message = f"LLM 서버에 연결하지 못했어. 주소와 네트워크를 확인해 줘. ({type(error).__name__})"
+        if (isinstance(error, (ConnectionError, TimeoutError, IncompleteRead))
+                or isinstance(error, socket.gaierror) and error.errno == socket.EAI_AGAIN
+                or isinstance(error, OSError) and error.errno in (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH)):
+            raise ModelConnectionError(message) from error
+        raise RuntimeError(message) from error
     finally:
         client.close()
+    try:
+        return json.loads(body)
+    except (ValueError, RecursionError) as error:
+        raise ModelFormatError("서버 응답이 비었거나 JSON 형식이 올바르지 않습니다.") from error
 
 
 def list_models(base):
@@ -73,5 +84,5 @@ class ServerModel(ActionModel):
         result = await asyncio.to_thread(_request, self.base, "/chat/completions", payload)
         try:
             return json.loads(result["choices"][0]["message"]["content"])
-        except (KeyError, TypeError, IndexError, ValueError) as error:
-            raise RuntimeError("모델 응답을 읽지 못했어. 서버의 JSON Schema 지원을 확인해 줘.") from error
+        except (KeyError, TypeError, IndexError, ValueError, RecursionError) as error:
+            raise ModelFormatError("모델 응답이 비었거나 JSON 형식이 올바르지 않습니다.") from error

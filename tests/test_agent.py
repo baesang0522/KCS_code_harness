@@ -1,5 +1,8 @@
 import asyncio
+import errno
 import json
+import socket
+import ssl
 import unittest
 from contextlib import redirect_stderr
 from io import StringIO
@@ -111,6 +114,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(action=action), patch("src.agent.run_tool") as tool:
                 with self.assertRaises(RuntimeError):
                     await run_turn(self.session, "설명", self.model, ask)
+                self.assertEqual(self.model._execute.await_count, 3)
                 ask.assert_not_called()
                 tool.assert_not_called()
                 self.assertEqual(self.session.turns[-1].state, TurnState.FAILED)
@@ -163,11 +167,15 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("final_answer", model._execute.await_args.args[1]["properties"]["name"]["enum"])
 
     async def test_failed_inference_allows_next_request(self):
-        self.model._execute = AsyncMock(side_effect=[call("shell"), FINAL])
+        self.model._execute = AsyncMock(side_effect=[call("shell")] * 3 + [FINAL])
         with patch("src.agent.run_tool") as tool, self.assertRaises(RuntimeError):
             await run_turn(self.session, "실패", self.model)
         tool.assert_not_called()
+        self.assertEqual(self.model._execute.await_count, 3)
         failed, = self.session.turns
+        step, = failed.steps
+        self.assertEqual((step.format_retries, step.connection_retries), (2, 0))
+        self.assertIn(failed.error, conversation(self.model._execute.await_args)[-1]["content"])
         self.assertEqual(failed.state, TurnState.FAILED)
         self.assertEqual(failed.steps[0].state, StepState.FAILED)
         self.assertIsNone(failed.active_step)
@@ -256,9 +264,160 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
     async def test_untrusted_model_output(self):
         for action in (dict(FINAL, answer=" "), dict(FINAL, arguments="[]"), call("shell"),
                        dict(FINAL, name="read_file"), []):
-            with self.subTest(action=action), self.assertRaises(RuntimeError):
+            with self.subTest(action=action):
                 self.model._execute = AsyncMock(return_value=action)
-                await analyze(self.root, LOG, self.model)
+                with self.assertRaises(RuntimeError):
+                    await analyze(self.root, LOG, self.model)
+                self.assertEqual(self.model._execute.await_count, 3)
+
+    async def test_mixed_retries_do_not_replay_tools_or_leak_feedback(self):
+        read = call("read_file", path="demo.py")
+        self.model._execute = AsyncMock(side_effect=[
+            read, {}, TimeoutError(), dict(FINAL, answer=""), *[ConnectionResetError()] * 4, FINAL, FINAL,
+        ])
+        with patch("src.agent.CONNECTION_DELAYS", (0,) * 5), redirect_stderr(StringIO()), \
+                patch("src.agent.run_tool", wraps=run_tool) as tool:
+            self.assertEqual(await run_turn(self.session, "설명", self.model), FINAL["answer"])
+            tool.assert_called_once_with(self.root, "read_file", read["arguments"])
+        first, second = self.session.turns[0].steps
+        self.assertEqual((first.format_retries, first.connection_retries), (0, 0))
+        self.assertEqual((second.format_retries, second.connection_retries), (2, 5))
+        prompts = [conversation(c) for c in self.model._execute.await_args_list]
+        self.assertIn("잘못된 응답", prompts[2][-1]["content"])
+        self.assertEqual(prompts[2], prompts[3])
+        self.assertIn("최종 답변 형식", prompts[4][-1]["content"])
+        self.assertEqual(prompts[4:], [prompts[4]] * 5)
+        await run_turn(self.session, "후속", self.model)
+        self.assertEqual(conversation(self.model._execute.await_args), prompts[1] + [
+            {"role": "assistant", "content": FINAL["answer"]}, {"role": "user", "content": "후속"},
+        ])
+
+    async def test_connection_wait_and_manual_retry(self):
+        async def check_wait(turn, count):
+            async with asyncio.timeout(1):
+                while turn.waiting != StepState.WAITING_CONNECTION:
+                    await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            self.assertEqual(self.model._execute.await_count, count)
+            self.assertEqual(turn.active_step.connection_retries, count - 1)
+
+        for choice in ("retry", "cancel", "input", "retry_then_input", "retry_then_cancel"):
+            with self.subTest(choice=choice), patch("src.agent.CONNECTION_DELAYS", (0,) * 5), \
+                    redirect_stderr(StringIO()):
+                failures = 7 if choice == "retry" else 6
+                self.model._execute = AsyncMock(side_effect=[TimeoutError()] * failures + [FINAL])
+                task = asyncio.create_task(run_turn(self.session, "설명", self.model))
+                await asyncio.sleep(0)
+                turn = self.session.active_turn
+                step, = turn.steps
+                await check_wait(turn, 6)
+                if choice.startswith("retry"):
+                    step.retry_connection()
+                if choice == "retry":
+                    await check_wait(turn, 7)
+                    self.assertIs(turn.active_step, step)
+                    step.retry_connection()
+                if choice.endswith("cancel"):
+                    turn.request_cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                    self.assertEqual(turn.state, TurnState.CANCELLED)
+                    self.assertEqual(self.model._execute.await_count, 6)
+                    continue
+                if choice.endswith("input"):
+                    await run_turn(self.session, "범위 변경", self.model)
+                self.assertEqual(await task, FINAL["answer"])
+                self.assertEqual(self.model._execute.await_count, failures + 1)
+                if choice == "retry":
+                    self.assertEqual(turn.steps, (step,))
+                    self.assertEqual(step.connection_retries, 7)
+                else:
+                    self.assertEqual(step.state, StepState.SUPERSEDED)
+                    self.assertEqual(turn.steps[1].connection_retries, 0)
+                    self.assertEqual(conversation(self.model._execute.await_args)[-1]["content"], "범위 변경")
+
+    async def test_interrupt_automatic_retry(self):
+        for cancel in (True, False):
+            with self.subTest(cancel=cancel), patch("src.agent.CONNECTION_DELAYS", (60,)):
+                self.model._execute = AsyncMock(side_effect=[ConnectionError(), FINAL])
+                task = asyncio.create_task(run_turn(self.session, "설명", self.model))
+                await asyncio.sleep(0)
+                turn = self.session.active_turn
+                step, = turn.steps
+                if cancel:
+                    turn.request_cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await asyncio.wait_for(task, 1)
+                    self.assertEqual(self.model._execute.await_count, 1)
+                    self.assertEqual(step.state, StepState.CANCELLED)
+                else:
+                    turn.add_input("변경")
+                    self.assertEqual(await asyncio.wait_for(task, 1), FINAL["answer"])
+                    self.assertEqual(step.state, StepState.SUPERSEDED)
+                    self.assertEqual(conversation(self.model._execute.await_args)[-1]["content"], "변경")
+                self.assertEqual(step.connection_retries, 0)
+
+    async def test_server_response_and_transport_errors(self):
+        model = ServerModel("llm", "only")
+        good = json.dumps({"choices": [{"message": {"content": json.dumps(FINAL)}}]}).encode()
+        for failure in (408, 429, 500, 502, 503, 504, TimeoutError(), ConnectionRefusedError(),
+                        socket.gaierror(socket.EAI_AGAIN, "temporary"), OSError(errno.ENETDOWN, "offline"),
+                        b"", b"{", b'{"choices":[]}',
+                        b'{"choices":[{"message":{"content":"{"}}]}'):
+            with self.subTest(failure=failure), patch("src.server.HTTPConnection") as client, \
+                    patch("src.server.os.getenv", return_value=None), patch("src.agent.CONNECTION_DELAYS", (0,) * 5):
+                status = failure if isinstance(failure, int) else 200
+                first = failure if isinstance(failure, Exception) else Mock(status=status, read=Mock(return_value=failure))
+                client.return_value.getresponse.side_effect = [first, Mock(status=200, read=Mock(return_value=good))]
+                self.assertEqual(await run_turn(self.session, "설명", model), FINAL["answer"])
+                step, = self.session.turns[-1].steps
+                expected = (1, 0) if isinstance(failure, bytes) else (0, 1)
+                self.assertEqual((step.format_retries, step.connection_retries), expected)
+                self.assertEqual(client.call_count, 2)
+
+    async def test_server_permanent_failures_stop_immediately(self):
+        for failure in (400, 401, 403, 404, 501, PermissionError(), ssl.SSLCertVerificationError(),
+                        socket.gaierror(socket.EAI_NONAME, "invalid"), RuntimeError("내부 오류")):
+            with self.subTest(failure=failure), patch("src.server.HTTPConnection") as client, \
+                    patch("src.server.os.getenv", return_value=None):
+                response = Mock(status=failure) if isinstance(failure, int) else failure
+                client.return_value.getresponse.side_effect = [response]
+                with self.assertRaises(RuntimeError):
+                    await run_turn(self.session, "설명", ServerModel("llm", "only"))
+                self.assertEqual(client.call_count, 1)
+                turn = self.session.turns[-1]
+                self.assertEqual(turn.state, TurnState.FAILED)
+                self.assertTrue(turn.error)
+
+    async def test_cli_recovers_from_disconnect_and_invalid_json(self):
+        completed = b'{"type":"turn.completed"}'
+        responses = iter([b"connection reset", b"HTTP 503", b"HTTP 429", b"", b"{", json.dumps(FINAL).encode()])
+
+        async def start(*args, **kwargs):
+            data = next(responses)
+            if data.startswith((b"connection", b"HTTP")):
+                return Mock(returncode=1, communicate=AsyncMock(return_value=(b"", data)))
+            Path(args[args.index("--output-last-message") + 1]).write_bytes(data)
+            return Mock(returncode=0, communicate=AsyncMock(return_value=(completed, b"")))
+
+        with patch("src.codex_adapter.asyncio.create_subprocess_exec", side_effect=start) as cli, \
+                patch("src.agent.CONNECTION_DELAYS", (0,) * 5):
+            self.assertEqual(await run_turn(self.session, "분석", self.model), FINAL["answer"])
+            self.assertEqual(cli.await_count, 6)
+        step, = self.session.turns[0].steps
+        self.assertEqual((step.format_retries, step.connection_retries), (2, 3))
+
+    async def test_cli_permanent_failures_are_not_retried_or_echoed(self):
+        for reason in (b"401", b"403", b"429 quota", b"certificate error sending request", b"internal error"):
+            process = Mock(returncode=1, communicate=AsyncMock(return_value=(b"", reason + b" SECRET")))
+            with self.subTest(reason=reason), patch("src.codex_adapter.asyncio.create_subprocess_exec",
+                                                    side_effect=[process]) as cli:
+                with self.assertRaises(RuntimeError):
+                    await run_turn(self.session, "분석", self.model)
+                cli.assert_awaited_once()
+                turn = self.session.turns[-1]
+                self.assertEqual(turn.state, TurnState.FAILED)
+                self.assertNotIn("SECRET", turn.error)
 
     async def test_cli_rejects_native_tools_and_missing_completion(self):
         async def start(*args, **kwargs):

@@ -1,14 +1,22 @@
 import json
 
 
+class ModelFormatError(RuntimeError):
+    """모델에 형식 수정을 요청할 수 있는 응답 오류."""
+
+
+class ModelConnectionError(RuntimeError):
+    """같은 요청을 다시 보낼 수 있는 일시적인 통신 오류."""
+
+
 def parse_question(arguments: str) -> str:
     try:
         args = json.loads(arguments)
     except (ValueError, RecursionError) as error:
-        raise RuntimeError("모델 질문 형식이 올바르지 않습니다.") from error
+        raise ModelFormatError("모델 질문 형식이 올바르지 않습니다.") from error
     if (not isinstance(args, dict) or set(args) != {"question"}
             or not isinstance(args["question"], str) or not args["question"].strip()):
-        raise RuntimeError("모델 질문 형식이 올바르지 않습니다.")
+        raise ModelFormatError("모델 질문 형식이 올바르지 않습니다.")
     return args["question"]
 
 
@@ -45,12 +53,12 @@ class ActionModel:
         if (not isinstance(result, dict) or set(result) != set(schema["required"])
                 or not all(isinstance(value, str) for value in result.values())
                 or result["name"] not in names):
-            raise RuntimeError("모델이 잘못된 응답이나 허용되지 않은 도구를 반환했습니다.")
+            raise ModelFormatError("모델이 잘못된 응답이나 허용되지 않은 도구를 반환했습니다.")
         if result["name"] == "final_answer":
             if not result["answer"].strip() or result["arguments"].strip() != "{}":
-                raise RuntimeError("모델 최종 답변 형식이 올바르지 않습니다.")
+                raise ModelFormatError("모델 최종 답변 형식이 올바르지 않습니다.")
         elif result["answer"]:
-            raise RuntimeError("도구 호출과 최종 답변을 동시에 처리할 수 없습니다.")
+            raise ModelFormatError("도구 호출과 최종 답변을 동시에 처리할 수 없습니다.")
         elif result["name"] == "ask_user":
             parse_question(result["arguments"])
         return result

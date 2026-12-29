@@ -6,18 +6,23 @@ import re
 import tempfile
 from pathlib import Path
 
-from src.actions import ActionModel
+from src.actions import ActionModel, ModelConnectionError, ModelFormatError
 
 
 def cli_failure(stderr):
     # CLI 원문에는 인증정보·입력 데이터가 섞일 수 있어 고정된 분류와 안내만 남긴다.
     diagnostic = stderr.decode("utf-8", errors="replace").lower()
     for reason, pattern, message in (
-        ("authentication", r"\b(?:401|403)\b|authentication|unauthorized|unauthenticated|not logged in|invalid[_ ]api[_ ]key",
+        ("authentication", r"\b(?:401|403)\b|authentication|unauthorized|unauthenticated|not logged in"
+                           r"|invalid[_ ]api[_ ]key|forbidden|permission denied",
          "AI 실행기 인증에 실패했어. 로그인 상태와 사용 권한을 확인해 줘."),
-        ("usage_limit", r"\b429\b|quota|usage[_ ]limit|rate[_ -]?limit",
+        ("usage_limit", r"quota|usage[_ ]limit",
          "AI 실행기 사용 한도를 초과했어. 사용량과 재개 가능 시간을 확인해 줘."),
-        ("connection", r"connection (?:refused|reset)|could not resolve|failed to connect|dns error|error sending request",
+        ("configuration", r"\b(?:400|404)\b|invalid (?:url|model)|model_not_found|certificate|unsupported model",
+         "AI 실행기 서버 주소·모델·인증서 설정을 확인해 줘."),
+        ("connection", r"connection (?:refused|reset|closed)|could not resolve|failed to connect|dns error"
+                       r"|error sending request|timed? ?out|stream disconnected|rate[_ -]?limit"
+                       r"|\b(?:408|429|500|502|503|504)\b",
          "AI 실행기 연결에 실패했어. 네트워크와 서비스 연결 상태를 확인해 줘."),
     ):
         if re.search(pattern, diagnostic):
@@ -86,7 +91,9 @@ class CodexModel(ActionModel):
                 raise
 
             if process.returncode != 0:
-                _, message = cli_failure(stderr + events)
+                reason, message = cli_failure(stderr + events)
+                if reason == "connection":
+                    raise ModelConnectionError(message)
                 raise RuntimeError(message)
 
             try:
@@ -101,6 +108,10 @@ class CodexModel(ActionModel):
                             raise RuntimeError("Codex 자체 도구 사용이 감지되어 응답을 거부했습니다.")
                 if not completed:
                     raise RuntimeError("Codex 실행 완료를 확인할 수 없습니다.")
+            except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+                raise RuntimeError("Codex의 실행 기록 형식이 올바르지 않습니다.") from error
+
+            try:
                 return json.loads(output_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-                raise RuntimeError("Codex의 실행 기록이나 응답 형식이 올바르지 않습니다.") from error
+            except (FileNotFoundError, ValueError, RecursionError) as error:
+                raise ModelFormatError("Codex 응답이 비었거나 JSON 형식이 올바르지 않습니다.") from error
