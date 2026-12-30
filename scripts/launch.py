@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = ROOT / "server.json"
+IS_MACOS = sys.platform == "darwin"
 if sys.platform == "win32":
     CHECK, SETUP = "Check.cmd", "Setup.cmd"
 else:
@@ -56,7 +57,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="서버 연결 없이 설치 확인")
     mode.add_argument("--setup", action="store_true", help="서버와 모델 재설정")
-    if sys.platform == "darwin":
+    if IS_MACOS:
         mode.add_argument("--server", action="store_true", help="로컬 Gemma 대신 설정한 서버 사용")
     args = parser.parse_args()
     if sys.version_info[:2] != (3, 12) or sys.maxsize <= 2**32:
@@ -80,7 +81,7 @@ def main():
         connect(True)
         return
 
-    if sys.platform == "darwin" and not args.server:
+    if IS_MACOS and not args.server:
         from scripts.gemma import local_gemma
 
         server = local_gemma()
@@ -94,7 +95,7 @@ def select_project():
     print("질문과 조회한 코드가 위 서버로 전송돼. 전송이 허용된 프로젝트만 선택해 줘.")
     project = input("분석할 프로젝트 폴더 (끌어놓기 가능) > ").strip().strip('"')
     # macOS 터미널은 끌어놓은 경로의 공백 등을 역슬래시로 이스케이프한다.
-    if sys.platform == "darwin" and not Path(project).is_dir():
+    if IS_MACOS and not Path(project).is_dir():
         paths = shlex.split(project)
         if len(paths) == 1:
             project = paths[0]

@@ -25,7 +25,7 @@ class MacLauncherTests(unittest.TestCase):
             project = Path(temp) / "한글 프로젝트"
             project.mkdir()
             with (
-                patch.object(sys, "platform", "darwin"), patch.object(sys, "argv", ["launch.py", "--server"]),
+                patch.object(launch, "IS_MACOS", True), patch.object(sys, "argv", ["launch.py", "--server"]),
                 patch.object(launch, "connect") as connect, patch("src.terminal.chat") as chat,
                 patch("builtins.input", return_value=str(project).replace(" ", r"\ ")),
                 patch("builtins.print"),
@@ -45,7 +45,7 @@ class MacLauncherTests(unittest.TestCase):
             model.touch()
             (model.parent / ("mmproj-" + gemma.FILENAME)).touch()
             with (
-                patch.object(sys, "platform", "darwin"), patch.object(sys, "argv", ["launch.py"]),
+                patch.object(launch, "IS_MACOS", True), patch.object(sys, "argv", ["launch.py"]),
                 patch.object(Path, "home", return_value=Path(temp)),
                 patch.dict(os.environ, {"KCS_API_KEY": "external"}),
                 patch.object(shutil, "which", return_value="/bin/llama-server"),
