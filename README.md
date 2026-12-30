@@ -6,16 +6,18 @@ Java·Python 프로젝트를 읽고 오류 원인 후보를 파일 경로, 함�
 
 ## macOS 개발·테스트
 
-uv를 설치하고 저장소 루트에서 실행한다. 첫 실행 시 uv가 Python 3.12와 의존성을 준비하므로 인터넷 연결이 필요할 수 있다.
+저장소 루트에서 `./Start.command`를 실행하거나 Finder에서 더블클릭한다. uv와 `llama-server`가 필요하다. 첫 실행 시 uv가 Python 3.12와 의존성을 준비하므로 인터넷 연결이 필요할 수 있다.
 
 ```sh
-./Start.command --check  # 모델 서버 연결 없이 환경 점검
-./Start.command          # 서버 선택 후 대화 시작
+./Start.command          # 바탕화면의 Gemma 4 12B 자동 실행
+./Start.command --check  # 모델을 띄우지 않고 실행 환경 점검
+./Start.command --setup  # 별도 OpenAI 호환 서버 주소와 모델 저장
+./Start.command --server # 저장한 서버로 대화
 ```
 
-처음에는 OpenAI 호환 서버 주소(예: `http://localhost:8000`)를 입력하고, 모델이 여러 개면 번호를 고른다. 프로젝트 폴더를 터미널에 끌어놓고 Enter를 누른 뒤 [질문](#대화-방법)을 입력한다. 주소와 모델은 `scripts/server.json`에 저장된다. 변경하려면 `./Start.command --setup`을 실행한다.
+기본 실행은 `~/Desktop/Gemma4-12B-local/`의 `gemma-4-12b-it-qat-q4_0.gguf` 또는 그 폴더 아래 Hugging Face 캐시의 같은 모델을 사용한다. 모델을 자동 다운로드하지 않는다. 로컬 전용 임시 포트에서 컨텍스트 8,192토큰, 동시 요청 1개로 실행한다.
 
-Windows와 같은 서버 API를 사용한다. Codex 로그인이나 Windows 배포본은 필요 없다.
+준비 완료 후 프로젝트 폴더를 끌어놓고 Enter를 눌러 [대화](#대화-방법)를 시작한다. `/exit` 또는 Ctrl+C로 종료하면 이번에 시작한 서버도 종료된다. `--server`로 연결한 서버는 종료하지 않는다. 이 모드의 주소와 모델은 `scripts/server.json`에 저장되며 기본 실행은 이 파일을 읽거나 변경하지 않는다.
 
 ## 내부망 Windows x64
 

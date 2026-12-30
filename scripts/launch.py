@@ -4,6 +4,7 @@ import argparse
 import json
 import shlex
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -48,6 +49,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="서버 연결 없이 설치 확인")
     mode.add_argument("--setup", action="store_true", help="서버와 모델 재설정")
+    if sys.platform == "darwin":
+        mode.add_argument("--server", action="store_true", help="로컬 Gemma 대신 설정한 서버 사용")
     args = parser.parse_args()
     if sys.version_info[:2] != (3, 12) or sys.maxsize <= 2**32:
         raise RuntimeError("64비트 Python 3.12가 필요해.")
@@ -66,9 +69,21 @@ def main():
     if args.check:
         return
 
-    model = connect(args.setup)
     if args.setup:
+        connect(True)
         return
+
+    if sys.platform == "darwin" and not args.server:
+        from scripts.gemma import local_gemma
+
+        server = local_gemma()
+    else:
+        server = nullcontext(connect(False))
+    with server as model:
+        chat(select_project(), model)
+
+
+def select_project():
     print("질문과 조회한 코드가 위 서버로 전송돼. 전송이 허용된 프로젝트만 선택해 줘.")
     project = input("분석할 프로젝트 폴더 (끌어놓기 가능) > ").strip().strip('"')
     # macOS 터미널은 끌어놓은 경로의 공백 등을 역슬래시로 이스케이프한다.
@@ -78,7 +93,7 @@ def main():
             project = paths[0]
     if not project or not Path(project).is_dir():
         raise ValueError("프로젝트 폴더 경로를 확인해 줘.")
-    chat(Path(project), model)
+    return Path(project)
 
 
 if __name__ == "__main__":
