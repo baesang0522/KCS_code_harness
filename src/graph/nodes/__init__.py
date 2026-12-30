@@ -83,7 +83,7 @@ class TurnNodes:
                 if step.state == StepState.SUPERSEDED:
                     break
                 name = action["name"]
-                step.decide(name, action["arguments"])
+                step.decide(name, action["arguments"], tool_call_id=action.get("tool_call_id"))
                 if step.state == StepState.SUPERSEDED:
                     break
                 return {"name": name, "answer": action.get("answer")}
@@ -115,7 +115,7 @@ class TurnNodes:
                 step.fail(result)
             else:
                 step.complete(result)
-            record_tool(self.messages, self.turn, name, arguments, result)
+            record_tool(self.messages, self.turn, name, arguments, result, step.tool_call_id)
         return {}
 
     async def finish(self, state: GraphState):

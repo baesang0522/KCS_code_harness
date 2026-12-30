@@ -24,5 +24,5 @@
 [ ] /new로 이전 대화 없이 시작하고 /exit로 종료합니다.
 [ ] 다시 실행하면 server.json에 저장한 주소와 모델로 연결됩니다.
 
-서버는 OpenAI 호환 /v1/models, /v1/chat/completions 및 JSON Schema 응답을 지원해야 합니다.
+서버와 모델은 OpenAI 호환 /v1/models, /v1/chat/completions 및 네이티브 도구 호출(tools, tool_choice=auto, tool_calls, tool_call_id)을 지원해야 합니다.
 인증이 필요하면 HTTPS를 사용하고 실행 환경에 KCS_API_KEY를 지정하세요. 키를 주소에 넣지 마세요.

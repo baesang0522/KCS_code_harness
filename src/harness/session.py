@@ -159,6 +159,7 @@ class Step:
         self._state = StepState.PREPARING
         self._result = None
         self._action = None
+        self.tool_call_id = None
         self._started = False
         self._interrupt = None
         self._waiting_retry = False
@@ -274,10 +275,11 @@ class Step:
         if not self._superseded():
             self.format_retries += 1
 
-    def decide(self, name: str, arguments: str):
+    def decide(self, name: str, arguments: str, *, tool_call_id: str | None = None):
         self._require(StepState.INFERRING)
         if not self._superseded():
             self._action = (name, arguments)
+            self.tool_call_id = tool_call_id
             self._state = StepState.EXECUTING
 
     def execute(self):

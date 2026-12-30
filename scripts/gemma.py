@@ -62,7 +62,7 @@ def local_gemma():
     base = f"http://127.0.0.1:{port}/v1"
     command = [
         binary, "-m", str(path), "-a", MODEL, "--host", "127.0.0.1", "--port", str(port),
-        "--offline", "--no-webui", "--no-mmproj", "-np", "1", "-c", "8192",
+        "--offline", "--no-webui", "--no-mmproj", "-np", "1", "-c", "32768",
         "--reasoning", "off", "--verbosity", "1",
     ]
     # 저장된 외부 서버 인증 키와 llama.cpp의 사용자별 실행 옵션을 물려주지 않는다.
