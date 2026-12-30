@@ -15,7 +15,7 @@ Java·Python 프로젝트를 읽고 오류 원인 후보를 파일 경로, 함�
 ./Start.command --server # 저장한 서버로 대화
 ```
 
-기본 실행은 `~/Desktop/Gemma4-12B-local/`의 `gemma-4-12b-it-qat-q4_0.gguf` 또는 그 폴더 아래 Hugging Face 캐시의 같은 모델을 사용한다. 모델을 자동 다운로드하지 않는다. 로컬 전용 임시 포트에서 컨텍스트 8,192토큰, 동시 요청 1개로 실행한다.
+기본 실행은 `~/Desktop/Gemma4-12B-local/`의 `gemma-4-12b-it-qat-q4_0.gguf` 또는 그 폴더 아래 Hugging Face 캐시의 같은 모델을 사용한다. 모델을 자동 다운로드하지 않는다. 로컬 전용 임시 포트에서 컨텍스트 32,768토큰, 동시 요청 1개로 실행한다.
 
 준비 완료 후 프로젝트 폴더를 끌어놓고 Enter를 눌러 [대화](#대화-방법)를 시작한다. `/exit` 또는 Ctrl+C로 종료하면 이번에 시작한 서버도 종료된다. `--server`로 연결한 서버는 종료하지 않는다. 이 모드의 주소와 모델은 `scripts/server.json`에 저장되며 기본 실행은 이 파일을 읽거나 변경하지 않는다.
 
@@ -48,7 +48,7 @@ Embedded부터 확인한 뒤 Existing Python에서도 같은 서버·모델·테
 - [ ] 다음 요청 실행 중 `/cancel`을 입력한다. 취소 안내 뒤 새 질문에 답하고 취소한 작업의 답변은 출력되지 않는다.
 - [ ] `/new`로 이전 문맥을 비우고 `/exit`로 종료한다. 다시 실행하면 `server.json`의 서버와 모델로 연결된다.
 
-서버는 OpenAI 호환 `GET /v1/models`, `POST /v1/chat/completions`와 `response_format.type=json_schema`를 지원해야 한다. 인증이 필요하면 HTTPS를 사용하고 실행 환경에 `KCS_API_KEY`를 지정한다. 배포본에는 Codex 어댑터가 없다.
+서버와 모델은 OpenAI 호환 `GET /v1/models`, `POST /v1/chat/completions`와 네이티브 도구 호출(`tools`, `tool_choice="auto"`, `tool_calls`, `tool_call_id`)을 지원해야 한다. 한 번에 도구 하나를 호출하며 결과는 `tool` 메시지로 전달한다. 인증이 필요하면 HTTPS를 사용하고 실행 환경에 `KCS_API_KEY`를 지정한다. 배포본에는 Codex 어댑터가 없다.
 
 ### 외부 빌드 PC
 

@@ -63,6 +63,7 @@ class MacLauncherTests(unittest.TestCase):
                 command = spawn.call_args.args[0]
                 self.assertEqual(command[command.index("-m") + 1], str(model))
                 self.assertEqual(command[command.index("--host") + 1], "127.0.0.1")
+                self.assertEqual(command[command.index("-c") + 1], "32768")
                 self.assertIn("--offline", command)
                 self.assertEqual(chat.call_args.args[1].model, gemma.MODEL)
                 self.assertNotIn("KCS_API_KEY", spawn.call_args.kwargs["env"])

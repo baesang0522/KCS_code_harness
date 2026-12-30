@@ -32,6 +32,8 @@ ASK = call("ask_user", question="어느 파일?")
 
 
 def conversation(invocation):
+    if isinstance(invocation.args[0], list):
+        return invocation.args[0]
     return json.loads(invocation.args[0].split("\n", 1)[1])["conversation"]
 
 
@@ -49,7 +51,8 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         read = call("read_file", path="demo.py")
         for model in (self.model, ServerModel("llm", "only")):
             session = Session(self.root)
-            model._execute = AsyncMock(side_effect=[ASK, read, FINAL])
+            action = read if model is self.model else dict(read, tool_call_id="call_1")
+            model._execute = AsyncMock(side_effect=[ASK, action, FINAL])
             reply = asyncio.get_running_loop().create_future()
             asked = asyncio.Event()
 
@@ -70,7 +73,10 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                 reply.set_result("demo.py")
                 self.assertEqual(await task, FINAL["answer"])
                 tool.assert_called_once_with(self.root, "read_file", read["arguments"])
-            self.assertIn("ask_user", model._execute.await_args_list[0].args[1]["properties"]["name"]["enum"])
+            tools = model._execute.await_args_list[0].args[1]
+            names = (tools["properties"]["name"]["enum"] if model is self.model
+                     else [t["function"]["name"] for t in tools])
+            self.assertIn("ask_user", names)
             self.assertEqual(session.turns, (turn,))
             self.assertEqual(turn.state, TurnState.COMPLETED)
             self.assertEqual([s.state for s in turn.steps], [StepState.COMPLETED] * 3)
@@ -193,17 +199,18 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             await run_turn(self.session, "이전 요청", model)
             self.assertEqual(await analyze(self.root, "안녕", model), "안녕")
             prompt = model._execute.await_args.args[0]
-            rules = prompt.split("\n", 1)[0]
-            self.assertIn('{"question":"질문 내용"}', rules)
-            self.assertIn("arguments를 '{}'로", rules)
             if model is self.model:
+                rules = prompt.split("\n", 1)[0]
+                self.assertIn('{"question":"질문 내용"}', rules)
+                self.assertIn("arguments를 '{}'로", rules)
                 self.assertTrue(rules.startswith("Codex 자체 도구·셸·검색·파일을 사용하지 않는다. conversation"))
+                self.assertIn("final_answer", model._execute.await_args.args[1]["properties"]["name"]["enum"])
             else:
-                self.assertNotIn("Codex", prompt)
+                self.assertNotIn("Codex", str(prompt))
+                self.assertNotIn("final_answer", [t["function"]["name"] for t in model._execute.await_args.args[1]])
             self.assertEqual(conversation(model._execute.await_args), [
                 {"role": "system", "content": SYSTEM}, {"role": "user", "content": "안녕"},
             ])
-            self.assertIn("final_answer", model._execute.await_args.args[1]["properties"]["name"]["enum"])
 
     async def test_failed_inference_allows_next_request(self):
         self.model._execute = AsyncMock(side_effect=[call("shell")] * 3 + [FINAL])
@@ -440,11 +447,11 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_server_response_and_transport_errors(self):
         model = ServerModel("llm", "only")
-        good = json.dumps({"choices": [{"message": {"content": json.dumps(FINAL)}}]}).encode()
+        good = json.dumps({"choices": [{"message": {"content": FINAL["answer"]}}]}).encode()
         for failure in (408, 429, 500, 502, 503, 504, TimeoutError(), ConnectionRefusedError(),
                         socket.gaierror(socket.EAI_AGAIN, "temporary"), OSError(errno.ENETDOWN, "offline"),
                         b"", b"{", b'{"choices":[]}',
-                        b'{"choices":[{"message":{"content":"{"}}]}'):
+                        b'{"choices":[{"message":{"content":null}}]}'):
             with self.subTest(failure=failure), patch("src.models.server.HTTPConnection") as client, \
                     patch("src.models.server.os.getenv", return_value=None), patch("src.graph.nodes.CONNECTION_DELAYS", (0,) * 5):
                 status = failure if isinstance(failure, int) else 200
@@ -486,7 +493,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_https_quota_rate_limit_and_tls_failures(self):
         model = ServerModel("https://llm", "only")
-        good = json.dumps({"choices": [{"message": {"content": json.dumps(FINAL)}}]}).encode()
+        good = json.dumps({"choices": [{"message": {"content": FINAL["answer"]}}]}).encode()
         for failure, reason in (
             (b'{"error":{"code":"insufficient_quota","message":"SECRET"}}', "사용 한도"),
             (b'{"error":{"type":"insufficient_quota"}}', "사용 한도"),

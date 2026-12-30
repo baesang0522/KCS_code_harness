@@ -5,11 +5,12 @@ from src.models.actions import parse_question
 from src.prompts import REPEAT_WARNING, SYSTEM
 
 
-def _tool_messages(name, arguments, result):
-    return (
-        {"role": "assistant", "name": name, "arguments": arguments},
-        {"role": "tool", "name": name, "content": result},
-    )
+def _tool_messages(name, arguments, result, tool_call_id):
+    call = {"role": "assistant", "name": name, "arguments": arguments}
+    response = {"role": "tool", "name": name, "content": result}
+    if tool_call_id is not None:
+        call["tool_call_id"] = response["tool_call_id"] = tool_call_id
+    return call, response
 
 
 def question_messages(question, reply):
@@ -34,7 +35,7 @@ def history(session):
             applied = step.input_count
             result = step.result
             if step.action and isinstance(result, dict):
-                messages.extend(_tool_messages(*step.action, result))
+                messages.extend(_tool_messages(*step.action, result, step.tool_call_id))
             elif step.action and step.action[0] == "ask_user" and step.state == StepState.COMPLETED:
                 messages.extend(question_messages(parse_question(step.action[1]), result))
         messages.extend(instructions(inputs[applied:]))
@@ -43,8 +44,8 @@ def history(session):
     return messages
 
 
-def record_tool(messages, turn, name, arguments, result):
-    call, response = _tool_messages(name, arguments, result)
+def record_tool(messages, turn, name, arguments, result, tool_call_id=None):
+    call, response = _tool_messages(name, arguments, result, tool_call_id)
     try:
         args = json.loads(arguments)
     except (ValueError, RecursionError):

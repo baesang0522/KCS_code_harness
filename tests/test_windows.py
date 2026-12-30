@@ -14,8 +14,15 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from scripts import build_windows, launch
+from src.agent import run_turn
+from src.harness.session import Session
+from src.models.actions import ModelFormatError
 from src.models.server import ServerModel, api_base
 from src.terminal import chat
+
+
+def tool_call(name="read_file", arguments='{"path":"demo.py"}', call_id="call_1"):
+    return {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
 
 
 class WindowsSetupTests(unittest.TestCase):
@@ -79,15 +86,16 @@ async def conversation():
     assert [step.result for step in session.turns[0].steps] == ["demo.py", "완료"]
 
 answers = [
-    {"name": "ask_user", "arguments": json.dumps({"question": "대상?"}), "answer": ""},
-    {"name": "final_answer", "arguments": "{}", "answer": "완료"},
-    {"name": "final_answer", "arguments": "{}", "answer": "다음"},
+    {"tool_calls": [{"id": "ask1", "type": "function", "function": {
+        "name": "ask_user", "arguments": json.dumps({"question": "대상?"})}}]},
+    {"content": "완료"},
+    {"content": "다음"},
 ]
-responses = [{"choices": [{"message": {"content": json.dumps(a)}}]} for a in answers]
+responses = [{"choices": [{"message": a}]} for a in answers]
 with patch("src.models.server._request", side_effect=responses) as server:
     asyncio.run(conversation())
     assert server.call_count == 3
-    assert "demo.py" in server.call_args.args[2]["messages"][0]["content"]
+    assert {"role": "user", "content": "demo.py"} in server.call_args.args[2]["messages"]
 """
         for variant in ("existing-python", "embedded"):
             with self.subTest(variant=variant), ZipFile(root / f"KCS-win-x64-{variant}.zip") as archive:
@@ -143,9 +151,9 @@ with patch("src.models.server._request", side_effect=responses) as server:
         root = self.config.parent
         (root / "demo.py").write_text("def demo(n): return n", encoding="utf-8")
         answers = iter([
-            {"name": "read_file", "arguments": '{"path":"demo.py"}', "answer": ""},
-            {"name": "final_answer", "arguments": "{}", "answer": "demo.py:1"},
-            {"name": "final_answer", "arguments": "{}", "answer": "n"},
+            {"content": None, "tool_calls": [tool_call()]},
+            {"content": "demo.py:1"},
+            {"content": "n"},
         ])
         prompts = []
         output = Queue()
@@ -156,8 +164,12 @@ with patch("src.models.server._request", side_effect=responses) as server:
                 return {"data": [{"id": "a"}, {"id": "b"}]}
             self.assertEqual(endpoint, "/chat/completions")
             self.assertEqual(payload["model"], "b")
-            prompts.append(payload["messages"][0]["content"])
-            return {"choices": [{"message": {"content": json.dumps(next(answers))}}]}
+            self.assertNotIn("response_format", payload)
+            self.assertEqual(payload["tool_choice"], "auto")
+            self.assertFalse(payload["parallel_tool_calls"])
+            self.assertIn("read_file", [t["function"]["name"] for t in payload["tools"]])
+            prompts.append(payload["messages"])
+            return {"choices": [{"message": next(answers)}]}
 
         def lines():
             yield "https://llm.intra"
@@ -189,9 +201,14 @@ with patch("src.models.server._request", side_effect=responses) as server:
             launch.main()
         self.assertEqual(server.call_count, 5)
         self.assertEqual(len(prompts), 3)
-        self.assertIn("def demo(n): return n", prompts[-1])
-        self.assertIn("demo.py:1", prompts[-1])
-        self.assertIn("그 함수의 인자는?", prompts[-1])
+        self.assertEqual([m["role"] for m in prompts[-1]], ["system", "user", "assistant", "tool", "assistant", "user"])
+        self.assertEqual(prompts[0], prompts[1][:2])
+        self.assertEqual(prompts[1], prompts[-1][:4])
+        self.assertEqual(prompts[1][2]["tool_calls"], [tool_call()])
+        self.assertEqual(prompts[1][3]["tool_call_id"], "call_1")
+        self.assertIn("def demo(n): return n", prompts[1][3]["content"])
+        self.assertEqual(prompts[-1][-2]["content"], "demo.py:1")
+        self.assertEqual(prompts[-1][-1]["content"], "그 함수의 인자는?")
 
 
 class ServerChatTests(unittest.TestCase):
@@ -232,8 +249,8 @@ chat(Path.cwd(), ServerModel(sys.argv[1], "only"))
 
     def test_cancel_discards_late_answer_and_tool(self):
         for action in (
-            {"name": "final_answer", "arguments": "{}", "answer": "늦은 답변"},
-            {"name": "read_file", "arguments": '{"path":"demo.py"}', "answer": ""},
+            {"content": "늦은 답변"},
+            {"tool_calls": [tool_call()]},
         ):
             started = Event()
             release = Event()
@@ -257,7 +274,7 @@ chat(Path.cwd(), ServerModel(sys.argv[1], "only"))
                 client.request.side_effect = send
                 response = client.getresponse.return_value
                 response.status = 200
-                response.read.return_value = json.dumps({"choices": [{"message": {"content": json.dumps(action)}}]})
+                response.read.return_value = json.dumps({"choices": [{"message": action}]})
                 chat(Path.cwd(), ServerModel("https://llm", "only"))
                 client.sock.shutdown.assert_called_once_with(socket.SHUT_RDWR)
                 response.read.assert_called_once_with()
@@ -267,7 +284,45 @@ chat(Path.cwd(), ServerModel(sys.argv[1], "only"))
 
 
 class ServerTests(unittest.IsolatedAsyncioTestCase):
-    async def test_rejects_unlisted_action(self):
-        reply = {"choices": [{"message": {"content": '{"name":"shell","arguments":"{}","answer":""}'}}]}
-        with patch("src.models.server._request", return_value=reply), self.assertRaises(RuntimeError):
-            await ServerModel("llm", "only").ainvoke([], [{"name": "read_file"}])
+    async def test_rejects_invalid_native_responses(self):
+        for message in (
+            {"tool_calls": [tool_call("shell")]},
+            {"tool_calls": [tool_call("final_answer")]},
+            {"tool_calls": [tool_call(), tool_call()]},
+            {"tool_calls": [tool_call(arguments="{")]},
+            {"tool_calls": [tool_call(arguments="[]")]},
+            {"tool_calls": [tool_call(call_id="")]},
+            {"tool_calls": [tool_call("ask_user", "{}")]},
+            {"content": "<|tool_call>call:read_file{}<tool_call|>"},
+            {"content": " "},
+        ):
+            reply = {"choices": [{"message": message}]}
+            with self.subTest(message=message), patch("src.models.server._request", return_value=reply), \
+                    self.assertRaises(ModelFormatError):
+                await ServerModel("llm", "only").ainvoke([], [{"name": "read_file"}])
+
+    async def test_native_retry_question_and_repeat(self):
+        replies = [
+            {"tool_calls": [tool_call("shell")]},
+            {"tool_calls": [tool_call("ask_user", '{"question":"파일?"}')]},
+            {"tool_calls": [tool_call(call_id="first")]},
+            {"tool_calls": [tool_call(call_id="second")]},
+            {"content": "완료"},
+        ]
+
+        async def ask(question):
+            self.assertEqual(question, "파일?")
+            return "demo.py"
+
+        with TemporaryDirectory() as directory, patch("src.models.server._request") as request:
+            request.side_effect = [{"choices": [{"message": m}]} for m in replies]
+            root = Path(directory)
+            (root / "demo.py").write_text("value = 1")
+            answer = await run_turn(Session(root), "확인", ServerModel("llm", "only"), ask)
+            self.assertEqual(answer, "완료")
+            initial, retry, *_, final = [c.args[2]["messages"] for c in request.call_args_list]
+            self.assertNotEqual(initial[0], retry[0])
+            self.assertEqual(initial[0], final[0])
+            self.assertEqual([m["content"] for m in final[2:4]], ["파일?", "demo.py"])
+            self.assertEqual([m["tool_call_id"] for m in final if m["role"] == "tool"], ["first", "second"])
+            self.assertIn("warning", json.loads(final[-1]["content"]))
