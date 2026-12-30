@@ -179,9 +179,11 @@ class Store:
             emit("turn_finished", max(0, now - turn.started), state=turn.state)
 
     def load(self, sid, *, confirm_cancel=None):
-        with self._transaction() as db:
-            self._claim(sid)
-            try:
+        claimed = False
+        try:
+            with self._transaction() as db:
+                self._claim(sid)
+                claimed = True
                 session, saved_model = restore_session(db, self, sid)
                 if turn := session.active_turn:
                     turn._remember()
@@ -200,9 +202,11 @@ class Store:
                         return session
                 check(db.execute("UPDATE sessions SET updated=? WHERE id=?", (time_ns(), sid)).rowcount == 1)
                 return session
-            except Exception:
+        except BaseException:
+            # 커밋 실패나 입력 중단 시에도 이번 복원에서 얻은 잠금만 해제한다.
+            if claimed:
                 self.release()
-                raise
+            raise
 
 
 def _write_step(db, turn_id, step, ended):

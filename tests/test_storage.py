@@ -125,6 +125,45 @@ class StorageTests(StorageCase):
             self.assertEqual(len(self.session.turns), 1)
         self.assertEqual(len(self.reopen().turns), 1)
 
+    def test_load_commit_failure_releases_session_lock(self):
+        waiting(self.session.start_turn("질문"))
+        sid = self.session.id
+        self.store.release()
+        self.store.db.execute("PRAGMA busy_timeout=0")
+        with closing(sqlite3.connect(self.path)) as reader:
+            # 읽기 트랜잭션은 UPDATE를 허용하고 마지막 커밋만 막는다.
+            reader.execute("BEGIN")
+            reader.execute("SELECT * FROM sessions").fetchall()
+            with self.assertRaisesRegex(StorageError, "database is locked"):
+                self.store.load(sid)
+        self.assertFalse(self.store.db.in_transaction)
+        other = self.open_store()
+        self.assertEqual(other.load(sid).active_turn.waiting, StepState.WAITING_USER)
+        other.close()
+        self.assertEqual(self.store.load(sid).active_turn.waiting, StepState.WAITING_USER)
+
+    def test_failed_second_claim_keeps_original_session_locked(self):
+        self.session.start_turn("요청").cancel()
+        sid = self.session.id
+        with self.assertRaises(StorageError):
+            self.store.load(sid)
+        with self.assertRaisesRegex(StorageError, "사용 중"):
+            self.open_store().load(sid)
+        self.session.start_turn("후속").cancel()
+
+    def test_interrupted_model_confirmation_releases_lock_and_keeps_wait(self):
+        waiting(self.session.start_turn("질문"))
+        sid = self.session.id
+        self.store.close()
+        other = self.open_store(model="other")
+
+        def interrupt(message):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            other.load(sid, confirm_cancel=interrupt)
+        self.assertEqual(self.store.load(sid).active_turn.waiting, StepState.WAITING_USER)
+
     def test_failed_reply_restores_the_same_pending_objects(self):
         waiting(self.session.start_turn("질문"))
         turn = self.reopen().active_turn
