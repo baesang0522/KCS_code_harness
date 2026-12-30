@@ -16,6 +16,7 @@ else:
 
 
 def connect(setup):
+    from src.models.actions import ModelConnectionError
     from src.models.server import ServerModel, api_base, list_models
 
     settings = {}
@@ -25,8 +26,14 @@ def connect(setup):
             raise ValueError(f"server.json을 읽지 못했어. {SETUP} 명령으로 다시 설정해 줘.")
     base = api_base(settings.get("server") or input("내부 LLM 주소 (예: http://llm.intra:8000) > "))
     print(f"연결할 서버  {base}")
-    models = list_models(base)
     selected = settings.get("model")
+    try:
+        models = list_models(base)
+    except ModelConnectionError:
+        if not isinstance(selected, str) or not selected.strip():
+            raise
+        print(f"서버 연결 실패. 저장한 모델 {selected}로 세션을 열고 입력 후 다시 연결합니다.")
+        return ServerModel(base, selected)
     if len(models) == 1:
         selected = models[0]
     elif selected not in models:
@@ -91,7 +98,7 @@ def select_project():
         paths = shlex.split(project)
         if len(paths) == 1:
             project = paths[0]
-    if not project or not Path(project).is_dir():
+    if not project:
         raise ValueError("프로젝트 폴더 경로를 확인해 줘.")
     return Path(project)
 

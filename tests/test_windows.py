@@ -1,28 +1,19 @@
 import json
-import socket
 import subprocess
 import sys
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
-from http.client import parse_headers
+from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 from queue import Queue
 from tempfile import TemporaryDirectory
-from threading import Event
 from unittest.mock import patch
 from zipfile import ZipFile
 
 from scripts import build_windows, launch
-from src.agent import run_turn
-from src.harness.session import Session
-from src.models.actions import ModelFormatError
-from src.models.server import ServerModel, api_base
-from src.terminal import chat
+from src.models.server import api_base
 
-
-def tool_call(name="read_file", arguments='{"path":"demo.py"}', call_id="call_1"):
-    return {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
+from tests.agent_support import tool_call
 
 
 class WindowsSetupTests(unittest.TestCase):
@@ -30,6 +21,7 @@ class WindowsSetupTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.config = Path(temp.name) / "server.json"
+        self.enterContext(patch("src.terminal.KCS_ROOT", self.config.parent))
         self.enterContext(patch.object(launch, "CONFIG", self.config))
         self.enterContext(redirect_stdout(StringIO()))
 
@@ -64,6 +56,7 @@ build_windows.build("https://llm.intra")
         setup = """
 import asyncio
 import json
+import os
 from unittest.mock import patch
 import launch
 
@@ -71,16 +64,14 @@ with patch("src.models.server.list_models", return_value=["only"]):
     launch.main()
 
 from src.agent import run_turn
-from src.harness.session import Session
 from src.models.server import ServerModel
+from src.terminal import chat
 
 async def reply(question):
     assert question == "대상?"
     return "demo.py"
 
-async def conversation():
-    model = ServerModel("https://llm.intra", "only")
-    session = Session(launch.ROOT)
+async def conversation(session, model):
     assert await run_turn(session, "분석", model, reply) == "완료"
     assert await run_turn(session, "후속", model, reply) == "다음"
     assert [step.result for step in session.turns[0].steps] == ["demo.py", "완료"]
@@ -92,8 +83,15 @@ answers = [
     {"content": "다음"},
 ]
 responses = [{"choices": [{"message": a}]} for a in answers]
-with patch("src.models.server._request", side_effect=responses) as server:
-    asyncio.run(conversation())
+os.chdir(launch.ROOT.parent)
+project = launch.ROOT.parent / "project"
+project.mkdir()
+with (patch("src.models.server._request", side_effect=responses) as server,
+      patch("src.terminal._dialogue", lambda session, model: asyncio.run(conversation(session, model)))):
+    chat(project, ServerModel("https://llm.intra", "only"))
+    assert (launch.ROOT / "kcsh/sessions.db").is_file()
+    assert not (project / "kcsh").exists()
+    assert not (launch.ROOT.parent / "kcsh").exists()
     assert server.call_count == 3
     assert {"role": "user", "content": "demo.py"} in server.call_args.args[2]["messages"]
 """
@@ -106,12 +104,11 @@ with patch("src.models.server._request", side_effect=responses) as server:
                 self.assertNotIn("KCS/vendor/jsonpointer.data/scripts/jsonpointer", archive.namelist())
                 self.assertNotIn("KCS/src/models/codex_adapter.py", archive.namelist())
                 self.assertNotIn("KCS/src/session.py", archive.namelist())
-                for name in ("__init__.py", "session.py"):
-                    self.assertEqual(archive.read(f"KCS/src/harness/{name}"),
-                                     (build_windows.ROOT / "src" / "harness" / name).read_bytes())
-                for name in ("__init__.py", "system.yml", "actions.yml", "codex.yml"):
-                    self.assertEqual(archive.read(f"KCS/src/prompts/{name}"),
-                                     (build_windows.ROOT / "src" / "prompts" / name).read_bytes())
+                self.assertIn("KCS/src/storage/schema.sql", archive.namelist())
+                start = archive.read("KCS/Start.cmd")
+                self.assertNotIn(b"KCS_START_DIR", start)
+                for name in build_windows.SOURCES:
+                    self.assertEqual(archive.read(f"KCS/src/{name}"), (build_windows.ROOT / "src" / name).read_bytes())
                 # 빈 테스트 wheel 대신 현재 Python에 설치된 실행 의존성을 사용한다.
                 archive.extractall(root / variant, [n for n in archive.namelist() if not n.startswith("KCS/vendor/")])
                 app = root / variant / "KCS"
@@ -131,6 +128,15 @@ with patch("src.models.server._request", side_effect=responses) as server:
         self.assertEqual(model.base, "http://llm.intra:8000/v1")
         self.assertEqual(again.model, "only")
         self.assertEqual(json.loads(self.config.read_text()), {"server": model.base, "model": "only"})
+
+    def test_stored_server_unavailable_still_allows_session_selection(self):
+        from src.models.actions import ModelConnectionError
+        self.config.write_text(json.dumps({"server": "https://llm", "model": "a"}))
+        with patch("src.models.server.list_models", side_effect=ModelConnectionError):
+            self.assertEqual(launch.connect(False).model, "a")
+            self.config.write_text(json.dumps({"server": "https://llm"}))
+            with self.assertRaises(ModelConnectionError):
+                launch.connect(False)
 
     def test_multiple_models_and_failed_setup_preserve_choice(self):
         with patch("src.models.server.list_models", return_value=["a", "b"]), patch(
@@ -195,10 +201,12 @@ with patch("src.models.server._request", side_effect=responses) as server:
             sys.argv[1] = "--setup"
             launch.main()
             self.assertEqual(json.loads(self.config.read_text()), {"server": "https://llm.intra/v1", "model": "b"})
+            self.assertFalse((root / "kcsh").exists())
             sys.argv.pop()
             if sys.platform == "darwin":
                 sys.argv.append("--server")
             launch.main()
+        self.assertTrue((root / "kcsh/sessions.db").is_file())
         self.assertEqual(server.call_count, 5)
         self.assertEqual(len(prompts), 3)
         self.assertEqual([m["role"] for m in prompts[-1]], ["system", "user", "assistant", "tool", "assistant", "user"])
@@ -209,120 +217,3 @@ with patch("src.models.server._request", side_effect=responses) as server:
         self.assertIn("def demo(n): return n", prompts[1][3]["content"])
         self.assertEqual(prompts[-1][-2]["content"], "demo.py:1")
         self.assertEqual(prompts[-1][-1]["content"], "그 함수의 인자는?")
-
-
-class ServerChatTests(unittest.TestCase):
-    def test_exit_while_server_holds_response(self):
-        script = """
-import os, sys
-from pathlib import Path
-from src.models.server import ServerModel
-from src.terminal import chat
-
-os.environ["KCS_API_KEY"] = ""
-chat(Path.cwd(), ServerModel(sys.argv[1], "only"))
-"""
-        with socket.create_server(("127.0.0.1", 0)) as server:
-            server.settimeout(10)
-            address = f"127.0.0.1:{server.getsockname()[1]}"
-            with subprocess.Popen(
-                [sys.executable, "-X", "utf8", "-c", script, address],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            ) as client:
-                try:
-                    client.stdin.write(b"question\n")
-                    client.stdin.flush()
-                    connection, _ = server.accept()
-                    connection.settimeout(5)
-                    with connection, connection.makefile("rb") as request:
-                        self.assertEqual(request.readline().split()[:2], [b"POST", b"/v1/chat/completions"])
-                        size = int(parse_headers(request)["Content-Length"])
-                        self.assertEqual(len(request.read(size)), size)
-                        client.stdin.write(b"/exit\n")
-                        client.stdin.flush()
-                        self.assertEqual(client.wait(timeout=2), 0)
-                finally:
-                    if client.poll() is None:
-                        client.kill()
-                self.assertEqual(client.stdout.read(), b"")
-                self.assertIn("요청을 취소했습니다.", client.stderr.read().decode())
-
-    def test_cancel_discards_late_answer_and_tool(self):
-        for action in (
-            {"content": "늦은 답변"},
-            {"tool_calls": [tool_call()]},
-        ):
-            started = Event()
-            release = Event()
-
-            def send(*args):
-                started.set()
-                release.wait(5)
-
-            def lines():
-                yield "분석"
-                self.assertTrue(started.wait(2))
-                yield "/cancel"
-                release.set()
-                yield "/exit"
-
-            with self.subTest(action=action), patch("src.models.server.HTTPSConnection") as https, \
-                    patch("src.models.server.os.getenv", return_value=None), \
-                    patch("builtins.input", side_effect=lines()), patch("src.graph.nodes.run_tool") as tool, \
-                    redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as progress:
-                client = https.return_value
-                client.request.side_effect = send
-                response = client.getresponse.return_value
-                response.status = 200
-                response.read.return_value = json.dumps({"choices": [{"message": action}]})
-                chat(Path.cwd(), ServerModel("https://llm", "only"))
-                client.sock.shutdown.assert_called_once_with(socket.SHUT_RDWR)
-                response.read.assert_called_once_with()
-                self.assertIn("요청을 취소했습니다.", progress.getvalue())
-                self.assertEqual(output.getvalue(), "")
-                tool.assert_not_called()
-
-
-class ServerTests(unittest.IsolatedAsyncioTestCase):
-    async def test_rejects_invalid_native_responses(self):
-        for message in (
-            {"tool_calls": [tool_call("shell")]},
-            {"tool_calls": [tool_call("final_answer")]},
-            {"tool_calls": [tool_call(), tool_call()]},
-            {"tool_calls": [tool_call(arguments="{")]},
-            {"tool_calls": [tool_call(arguments="[]")]},
-            {"tool_calls": [tool_call(call_id="")]},
-            {"tool_calls": [tool_call("ask_user", "{}")]},
-            {"content": "<|tool_call>call:read_file{}<tool_call|>"},
-            {"content": " "},
-        ):
-            reply = {"choices": [{"message": message}]}
-            with self.subTest(message=message), patch("src.models.server._request", return_value=reply), \
-                    self.assertRaises(ModelFormatError):
-                await ServerModel("llm", "only").ainvoke([], [{"name": "read_file"}])
-
-    async def test_native_retry_question_and_repeat(self):
-        replies = [
-            {"tool_calls": [tool_call("shell")]},
-            {"tool_calls": [tool_call("ask_user", '{"question":"파일?"}')]},
-            {"tool_calls": [tool_call(call_id="first")]},
-            {"tool_calls": [tool_call(call_id="second")]},
-            {"content": "완료"},
-        ]
-
-        async def ask(question):
-            self.assertEqual(question, "파일?")
-            return "demo.py"
-
-        with TemporaryDirectory() as directory, patch("src.models.server._request") as request:
-            request.side_effect = [{"choices": [{"message": m}]} for m in replies]
-            root = Path(directory)
-            (root / "demo.py").write_text("value = 1")
-            answer = await run_turn(Session(root), "확인", ServerModel("llm", "only"), ask)
-            self.assertEqual(answer, "완료")
-            initial, retry, *_, final = [c.args[2]["messages"] for c in request.call_args_list]
-            self.assertNotEqual(initial[0], retry[0])
-            self.assertEqual(initial[0], final[0])
-            self.assertEqual([m["content"] for m in final[2:4]], ["파일?", "demo.py"])
-            self.assertEqual([m["tool_call_id"] for m in final if m["role"] == "tool"], ["first", "second"])
-            self.assertIn("warning", json.loads(final[-1]["content"]))

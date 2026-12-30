@@ -1,5 +1,4 @@
 import asyncio
-from uuid import uuid4
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -10,7 +9,7 @@ from src.graph.messages import history
 from src.graph.nodes import TurnNodes
 from src.graph.routes import after_model, next_step
 from src.graph.state import GraphState
-from src.harness.session import StepState, TurnState
+from src.harness import StepState, TurnState
 
 
 # 추론, 행동 처리, 종료까지 한 Step에 최소 3칸이 필요하다.
@@ -34,9 +33,9 @@ def build_graph(nodes):
 
 
 async def run_graph(session, turn, root, model, ask_user, progress, manual_retry):
-    nodes = TurnNodes(turn, root, model, history(session), progress, manual_retry, ask_user)
+    nodes = TurnNodes(turn, root, model, history(session), progress, manual_retry, ask_user, applied=len(turn.inputs))
     graph = build_graph(nodes)
-    config = {"configurable": {"thread_id": uuid4().hex}, "recursion_limit": RECURSION_LIMIT}
+    config = {"configurable": {"thread_id": turn.id}, "recursion_limit": RECURSION_LIMIT}
     data = {}
     # 내부망에서는 환경 변수로 활성화된 외부 추적에도 대화를 보내지 않는다.
     with tracing_context(enabled=False):

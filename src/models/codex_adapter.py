@@ -100,6 +100,7 @@ class CodexModel(ActionModel):
                     event = json.loads(line)
                     if event["type"] == "turn.completed":
                         completed = True
+                        self.usage = event.get("usage")
                     elif event["type"] in ("error", "turn.failed"):
                         failure = line
                     elif event["type"].startswith("item."):

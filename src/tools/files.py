@@ -1,33 +1,19 @@
-import os
-
 from itertools import islice
 from pathlib import Path
 from typing import TextIO
 
 from src.config import (
-    EXCLUDED_DIRS,
     MAX_PAGE_ITEMS,
     MAX_PREVIEW_CHARS,
     MAX_READ_LINES,
     MAX_RESULT_CHARS,
     TEXT_EXTENSIONS,
 )
+from src.tools.paths import included, iter_files, resolve_project_path, search_scope
+
+__all__ = ["find_files", "list_directory", "read_file", "resolve_project_path", "search_text"]
 
 _PREVIEW_BEFORE = 60
-
-
-def _included(path: Path) -> bool:
-    return (
-        not path.name.startswith(".")
-        and os.path.normcase(path.name) not in EXCLUDED_DIRS
-        and not path.is_symlink()
-        and not path.is_junction()
-    )
-
-
-def _search_scope(root, path):
-    project_root = Path(root).resolve(strict=True)
-    return project_root, resolve_project_path(project_root, path)
 
 
 def _page(items, offset: int, limit: int) -> dict:
@@ -44,29 +30,6 @@ def _page(items, offset: int, limit: int) -> dict:
         "has_more": has_more,
         "next_offset": offset + limit if has_more else None,
     }
-
-
-def _raise_walk_error(error):
-    raise error
-
-
-def _iter_files(scope: Path):
-    if scope.is_file():
-        yield scope
-        return
-
-    if not scope.is_dir():
-        raise ValueError("일반 파일 또는 폴더만 조회할 수 있습니다.")
-
-    for directory, dirs, names in os.walk(scope, followlinks=False, onerror=_raise_walk_error):
-        folder = Path(directory)
-        dirs[:] = sorted(name for name in dirs if _included(folder / name))
-
-        for name in sorted(names):
-            file = folder / name
-
-            if _included(file) and file.is_file():
-                yield file
 
 
 def _read_line(stream: TextIO, query: str = "") -> tuple[int, str] | None:
@@ -93,41 +56,16 @@ def _read_line(stream: TextIO, query: str = "") -> tuple[int, str] | None:
     return offset, text.removesuffix("\n")
 
 
-def resolve_project_path(root: str | Path, path: str | Path) -> Path:
-    """프로젝트 내부 경로인지 검증하고 실제 경로 반환"""
-    project_root = Path(root).resolve(strict=True)
-
-    if not project_root.is_dir():
-        raise NotADirectoryError(f"Not a directory: {project_root}")
-
-    relative_path = Path(path)
-
-    if relative_path.anchor:
-        raise ValueError("프로젝트 기준 상대 경로만 사용할 수 있습니다.")
-    if ".." in relative_path.parts:
-        raise ValueError("상위 폴더로 이동하는 '..'는 사용할 수 없습니다.")
-
-    target = project_root
-    for part in relative_path.parts:
-        target /= part
-        if not _included(target):
-            raise ValueError("숨김 경로, 제외 경로와 링크는 조회할 수 없습니다.")
-    target = target.resolve(strict=True)
-    if not target.is_relative_to(project_root):
-        raise PermissionError("프로젝트 밖 경로에는 접근할 수 없습니다.")
-    return target
-
-
 def list_directory(root, path=".", *, offset: int = 0, limit: int = 50) -> dict:
     """지정 폴더 바로 아래를 조회. 숨김 경로와 링크는 제외"""
-    project_root, scope = _search_scope(root, path)
+    project_root, scope = search_scope(root, path)
 
     if not scope.is_dir():
         raise NotADirectoryError(f"Not a directory: {path}")
 
     def entries():
         for child in sorted(scope.iterdir(), key=lambda p: p.name):
-            if not _included(child):
+            if not included(child):
                 continue
 
             if child.is_dir():
@@ -152,10 +90,10 @@ def find_files(root, name: str, *, path=".", offset: int = 0, limit: int = 20) -
         or Path(name).name != name
     ):
         raise ValueError("경로 없이 파일명만 입력해야 합니다.")
-    project_root, scope = _search_scope(root, path)
+    project_root, scope = search_scope(root, path)
     matches = (
         {"path": file.relative_to(project_root).as_posix()}
-        for file in _iter_files(scope)
+        for file in iter_files(scope)
         if file.name == name
     )
 
@@ -174,7 +112,7 @@ def read_file(root: str | Path, path: str | Path, *, start_line: int = 1, end_li
     if end_line - start_line + 1 > MAX_READ_LINES:
         raise ValueError(f"한번에 최대 {MAX_READ_LINES}줄까지만 요청할 수 있습니다.")
 
-    project_root, target = _search_scope(root, path)
+    project_root, target = search_scope(root, path)
 
     if not target.is_file():
         raise ValueError(f"일반 파일만 읽을 수 있습니다: {path}")
@@ -231,13 +169,13 @@ def search_text(root, query: str, *, path=".", offset: int = 0, limit: int = 20,
     ):
         raise ValueError("비어 있지 않은 한 줄 검색어를 입력해야 합니다.")
 
-    project_root, scope = _search_scope(root, path)
+    project_root, scope = search_scope(root, path)
 
     if scope.is_file() and scope.suffix.lower() not in TEXT_EXTENSIONS:
         raise ValueError("내용 검색을 지원하지 않는 확장자입니다.")
 
     def matches():
-        for file in _iter_files(scope):
+        for file in iter_files(scope):
             if file.suffix.lower() not in TEXT_EXTENSIONS:
                 continue
 

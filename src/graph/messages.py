@@ -1,6 +1,6 @@
 import json
 
-from src.harness.session import StepState
+from src.harness import StepState
 from src.models.actions import parse_question
 from src.prompts import REPEAT_WARNING, SYSTEM
 
@@ -26,6 +26,8 @@ def instructions(inputs):
 
 def history(session):
     messages = [{"role": "system", "content": SYSTEM}]
+    if session.active_turn:
+        session.active_turn.reset_repetition()
     for turn in session.turns:
         messages.append({"role": "user", "content": turn.request})
         inputs = turn.inputs
@@ -35,7 +37,10 @@ def history(session):
             applied = step.input_count
             result = step.result
             if step.action and isinstance(result, dict):
-                messages.extend(_tool_messages(*step.action, result, step.tool_call_id))
+                if turn is session.active_turn:
+                    record_tool(messages, turn, *step.action, result, step.tool_call_id)
+                else:
+                    messages.extend(_tool_messages(*step.action, result, step.tool_call_id))
             elif step.action and step.action[0] == "ask_user" and step.state == StepState.COMPLETED:
                 messages.extend(question_messages(parse_question(step.action[1]), result))
         messages.extend(instructions(inputs[applied:]))

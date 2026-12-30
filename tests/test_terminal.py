@@ -1,13 +1,16 @@
 import asyncio
+import os
 import sys
 import threading
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import chdir, redirect_stderr, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from io import StringIO
 from queue import Queue
 from unittest.mock import patch
 
-from src.harness.session import Step
+from src.harness import Step
 from src.main import main
 from src.models.codex_adapter import CodexModel
 
@@ -40,8 +43,8 @@ class TerminalTests(unittest.TestCase):
 
     def test_single_request_fails_without_waiting_for_answer_or_retry(self):
         with patch.object(sys, "argv", ["kcs", ".", "질문"]), patch("builtins.input") as read, \
-                patch("src.graph.nodes.CONNECTION_DELAYS", (0,) * 5), \
-                patch("src.harness.session.Step.wait_connection", side_effect=AssertionError) as wait:
+                patch("src.graph.nodes.turn.CONNECTION_DELAYS", (0,) * 5), \
+                patch("src.harness.step.Step.wait_connection", side_effect=AssertionError) as wait:
             self.model.side_effect = [ASK] + [TimeoutError()] * 6
             for reason in ("대상?", "시간이 초과"):
                 with self.assertRaises(SystemExit) as error:
@@ -59,11 +62,39 @@ class TerminalTests(unittest.TestCase):
             while text not in output.get(timeout=2):
                 pass
 
-        with patch.object(sys, "argv", ["kcs", "."]), patch("sys.stdin.isatty", return_value=True), \
+        with TemporaryDirectory() as folder, chdir(folder), patch("src.terminal.KCS_ROOT", Path(folder)), \
+                patch.object(sys, "argv", ["kcs", "."]), patch("sys.stdin.isatty", return_value=True), \
                 patch("builtins.input", side_effect=lines(expect)), \
                 patch("src.terminal.print", side_effect=lambda text, **kw: output.put(text)) as printed:
             main()
         return [call.args[0] for call in printed.call_args_list]
+
+    def test_session_follows_installation_across_working_directories(self):
+        with TemporaryDirectory() as temp:
+            workspace = Path(temp).resolve()
+            app, project = workspace / "KCS", workspace / "project"
+            app.mkdir()
+            project.mkdir()
+            old = workspace / "kcsh" / "sessions.db"
+            old.parent.mkdir()
+            old.write_bytes(b"old database")
+            with (
+                patch("src.terminal.KCS_ROOT", app),
+                patch.dict(os.environ, KCS_START_DIR=str(workspace)),
+                patch.object(sys, "argv", ["kcs", str(project)]),
+                patch("sys.stdin.isatty", return_value=True),
+                patch("src.terminal._dialogue") as dialogue,
+            ):
+                with chdir(workspace):
+                    dialogue.side_effect = lambda session, model: session.start_turn("이전 요청").cancel()
+                    main()
+                self.assertTrue((app / "kcsh/sessions.db").is_file())
+                with chdir(project), patch("builtins.input", return_value="1"):
+                    dialogue.side_effect = None
+                    main()
+                self.assertEqual(dialogue.call_args.args[0].turns[0].request, "이전 요청")
+            self.assertFalse((project / "kcsh").exists())
+            self.assertEqual(old.read_bytes(), b"old database")
 
     def test_command_queued_at_final_answer_commit(self):
         complete = Step.complete
@@ -160,7 +191,7 @@ class TerminalTests(unittest.TestCase):
             yield "/exit"
 
         self.model.side_effect = infer
-        with patch("src.graph.nodes.run_tool") as tool:
+        with patch("src.graph.nodes.turn.run_tool") as tool:
             self.dialogue(lines)
             tool.assert_not_called()
         self.assertEqual(self.model.await_count, 4)
@@ -186,7 +217,7 @@ class TerminalTests(unittest.TestCase):
             expect("완료")
             raise EOFError
 
-        with patch("src.graph.nodes.CONNECTION_DELAYS", ()):
+        with patch("src.graph.nodes.turn.CONNECTION_DELAYS", ()):
             self.dialogue(lines)
         self.assertEqual(self.model.await_count, 5)
         self.assertEqual(self.history(), ["재시도", "완료", "대기", "실패", "복구"])
