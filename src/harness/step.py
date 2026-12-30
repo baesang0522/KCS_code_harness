@@ -4,11 +4,9 @@ import asyncio
 from copy import deepcopy
 from enum import StrEnum, auto
 from time import monotonic_ns, time_ns
-from typing import TYPE_CHECKING
 from uuid import uuid4
 
-if TYPE_CHECKING:
-    from .session import Turn
+import src.harness
 
 
 class StepState(StrEnum):
@@ -29,7 +27,7 @@ FINISHED = {StepState.COMPLETED, StepState.FAILED, StepState.SUPERSEDED, StepSta
 
 
 class Step:
-    def __init__(self, turn: "Turn", number: int):
+    def __init__(self, turn: "src.harness.Turn", number: int):
         self.id = uuid4().hex
         self.started = time_ns()
         self.feedback = None
