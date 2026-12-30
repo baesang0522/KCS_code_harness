@@ -184,6 +184,8 @@ with patch("src.models.server._request", side_effect=responses) as server:
             launch.main()
             self.assertEqual(json.loads(self.config.read_text()), {"server": "https://llm.intra/v1", "model": "b"})
             sys.argv.pop()
+            if sys.platform == "darwin":
+                sys.argv.append("--server")
             launch.main()
         self.assertEqual(server.call_count, 5)
         self.assertEqual(len(prompts), 3)
