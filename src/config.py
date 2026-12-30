@@ -1,3 +1,6 @@
+# 모델 연결 자동 재시도 간격(초)
+CONNECTION_DELAYS = (1, 2, 4, 8, 16)
+
 # 파일 읽기
 MAX_READ_LINES = 200
 MAX_RESULT_CHARS = 12_000

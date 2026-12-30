@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 from src.agent import run_turn
-from src.harness.session import Session, Step, StepState, TurnState
+from src.harness import Session, Step, StepState, TurnState
 
 
 FINAL = {"name": "final_answer", "arguments": "{}", "answer": "새 결론"}
@@ -31,7 +31,7 @@ class TurnInputTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_during_inference(self):
         for stale in (dict(FINAL, answer="이전 결론"), READ, ASK, {}, RuntimeError()):
-            with self.subTest(stale=stale), patch("src.graph.nodes.run_tool") as tool:
+            with self.subTest(stale=stale), patch("src.graph.nodes.turn.run_tool") as tool:
                 self.new_session()
 
                 async def infer(messages, tools):
@@ -62,7 +62,7 @@ class TurnInputTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_before_execution_or_final_commit(self):
         for method, stale in (("execute", READ), ("execute", ASK), ("execute", FINAL), ("complete", FINAL)):
-            with self.subTest(method=method, stale=stale), patch("src.graph.nodes.run_tool") as tool:
+            with self.subTest(method=method, stale=stale), patch("src.graph.nodes.turn.run_tool") as tool:
                 self.new_session()
                 self.model.ainvoke.side_effect = [stale, FINAL]
                 original = getattr(Step, method)
@@ -202,7 +202,7 @@ class TurnInputTests(unittest.IsolatedAsyncioTestCase):
             executor.submit(release.wait, 2)
             queued.set()
 
-        with patch("src.graph.nodes.run_tool") as tool:
+        with patch("src.graph.nodes.turn.run_tool") as tool:
             with ThreadPoolExecutor(max_workers=1) as executor:
                 asyncio.get_running_loop().set_default_executor(executor)
                 task = asyncio.create_task(run_turn(self.session, "분석", self.model, self.ask, progress=occupy_worker))
@@ -231,7 +231,7 @@ class TurnInputTests(unittest.IsolatedAsyncioTestCase):
                     return result
 
                 self.model.ainvoke.side_effect = [READ, FINAL, FINAL]
-                with patch("src.graph.nodes.run_tool", side_effect=read) as tool:
+                with patch("src.graph.nodes.turn.run_tool", side_effect=read) as tool:
                     task = asyncio.create_task(self.run_request())
                     await asyncio.wait_for(started.wait(), 1)
                     turn = self.session.active_turn
@@ -267,7 +267,7 @@ class TurnInputTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_pending_call_and_ignore_late_return(self):
         for question in (False, True):
             for cancel in ("request", "direct", "task"):
-                with self.subTest(question=question, cancel=cancel), patch("src.graph.nodes.run_tool") as tool:
+                with self.subTest(question=question, cancel=cancel), patch("src.graph.nodes.turn.run_tool") as tool:
                     self.new_session()
                     started = asyncio.Event()
                     interrupted = asyncio.Event()
@@ -312,7 +312,7 @@ class TurnInputTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancel_beats_instruction_and_response(self):
         for action in (READ, ASK, FINAL):
-            with self.subTest(action=action), patch("src.graph.nodes.run_tool") as tool:
+            with self.subTest(action=action), patch("src.graph.nodes.turn.run_tool") as tool:
                 self.new_session()
 
                 async def infer(*args):

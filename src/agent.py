@@ -4,8 +4,9 @@ from pathlib import Path
 
 from src.config import MAX_LOG_CHARS
 from src.graph.builder import run_graph
-from src.harness.session import Session, TurnState
-from src.tools.files import resolve_project_path
+from src.harness import Session, TurnState
+from src.storage import StorageError
+from src.tools.paths import resolve_project_path
 
 
 async def analyze(root: Path, request: str, model, *, progress=None) -> str:
@@ -21,12 +22,22 @@ async def run_turn(session: Session, request: str, model,
     if turn := session.active_turn:
         turn.add_input(request)
         return None
-    root = resolve_project_path(session.project, ".")
-    turn = session.start_turn(request)
+    session.start_turn(request)
+    return await continue_turn(session, model, ask_user, progress=progress, manual_retry=manual_retry)
+
+
+async def continue_turn(session, model, ask_user, *, progress=None, manual_retry=True):
+    turn = session.active_turn
     try:
+        root = resolve_project_path(session.project, ".")
         await run_graph(session, turn, root, model, ask_user, progress, manual_retry)
         return turn.final_answer
+    except StorageError:
+        raise
     except (asyncio.CancelledError, Exception) as error:
+        if isinstance(error, asyncio.CancelledError) and turn.waiting and not turn.cancel_requested and session.store:
+            # 대기 중 종료는 그래프만 정리하고 저장된 Step을 보존한다.
+            raise
         if turn.state == TurnState.COMPLETED:
             raise
         if turn.cancel_requested or isinstance(error, asyncio.CancelledError):

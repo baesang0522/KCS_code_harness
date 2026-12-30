@@ -1,3 +1,4 @@
+import json
 from inspect import Parameter, signature
 from pathlib import Path
 
@@ -40,7 +41,7 @@ def run_tool(root: Path, name: str, arguments: str) -> dict:
     try:
         args = schema.model_validate_json(arguments).model_dump()
     except ValidationError as error:
-        return {"error": "인자 형식을 확인하세요.", "details": error.errors(include_input=False, include_url=False)}
+        return {"error": "인자 형식을 확인하세요.", "details": json.loads(error.json(include_input=False, include_url=False))}
 
     try:
         if tool is parse_error_log:

@@ -77,7 +77,9 @@ def local_gemma():
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, env=env)
         _wait_for_model(process, base)
         print("Gemma 12B 준비 완료", flush=True)
-        yield ServerModel(base, MODEL)
+        model = ServerModel(base, MODEL)
+        model.environment = "local-gemma"
+        yield model
     finally:
         if process is not None and process.poll() is None:
             process.terminate()

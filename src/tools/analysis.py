@@ -7,9 +7,10 @@ from src.config import (
     MAX_READ_LINES,
     MAX_SOURCE_CHARS,
 )
-from src.tools.files import find_files, read_file, resolve_project_path
+from src.tools.files import find_files, read_file
 from src.tools.languages import detect_language
 from src.tools.logs import parse_error_log
+from src.tools.paths import resolve_project_path
 from src.tools.structure import find_enclosing_symbol
 
 

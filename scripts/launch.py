@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = ROOT / "server.json"
+IS_MACOS = sys.platform == "darwin"
 if sys.platform == "win32":
     CHECK, SETUP = "Check.cmd", "Setup.cmd"
 else:
@@ -16,6 +17,7 @@ else:
 
 
 def connect(setup):
+    from src.models.actions import ModelConnectionError
     from src.models.server import ServerModel, api_base, list_models
 
     settings = {}
@@ -25,8 +27,14 @@ def connect(setup):
             raise ValueError(f"server.json을 읽지 못했어. {SETUP} 명령으로 다시 설정해 줘.")
     base = api_base(settings.get("server") or input("내부 LLM 주소 (예: http://llm.intra:8000) > "))
     print(f"연결할 서버  {base}")
-    models = list_models(base)
     selected = settings.get("model")
+    try:
+        models = list_models(base)
+    except ModelConnectionError:
+        if not isinstance(selected, str) or not selected.strip():
+            raise
+        print(f"서버 연결 실패. 저장한 모델 {selected}로 세션을 열고 입력 후 다시 연결합니다.")
+        return ServerModel(base, selected)
     if len(models) == 1:
         selected = models[0]
     elif selected not in models:
@@ -49,7 +57,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="서버 연결 없이 설치 확인")
     mode.add_argument("--setup", action="store_true", help="서버와 모델 재설정")
-    if sys.platform == "darwin":
+    if IS_MACOS:
         mode.add_argument("--server", action="store_true", help="로컬 Gemma 대신 설정한 서버 사용")
     args = parser.parse_args()
     if sys.version_info[:2] != (3, 12) or sys.maxsize <= 2**32:
@@ -73,7 +81,7 @@ def main():
         connect(True)
         return
 
-    if sys.platform == "darwin" and not args.server:
+    if IS_MACOS and not args.server:
         from scripts.gemma import local_gemma
 
         server = local_gemma()
@@ -87,11 +95,11 @@ def select_project():
     print("질문과 조회한 코드가 위 서버로 전송돼. 전송이 허용된 프로젝트만 선택해 줘.")
     project = input("분석할 프로젝트 폴더 (끌어놓기 가능) > ").strip().strip('"')
     # macOS 터미널은 끌어놓은 경로의 공백 등을 역슬래시로 이스케이프한다.
-    if sys.platform == "darwin" and not Path(project).is_dir():
+    if IS_MACOS and not Path(project).is_dir():
         paths = shlex.split(project)
         if len(paths) == 1:
             project = paths[0]
-    if not project or not Path(project).is_dir():
+    if not project:
         raise ValueError("프로젝트 폴더 경로를 확인해 줘.")
     return Path(project)
 

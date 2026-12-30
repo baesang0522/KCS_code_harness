@@ -1,7 +1,8 @@
 import unittest
 from pathlib import Path
+from typing import get_type_hints
 
-from src.harness.session import Session, StepState, TurnState
+from src.harness import Session, Step, StepState, Turn, TurnState
 
 
 def decision(turn, name="read_file"):
@@ -15,6 +16,10 @@ class SessionTests(unittest.TestCase):
     def setUp(self):
         self.session = Session(Path("project"))
         self.turn = self.session.start_turn("첫 요청")
+
+    def test_step_and_turn_type_hints_resolve_at_runtime(self):
+        self.assertIs(get_type_hints(Step.__init__)["turn"], Turn)
+        self.assertIs(get_type_hints(Turn.start_step)["return"], Step)
 
     def test_history_and_turn_local_context(self):
         self.turn.add_input("첫 지시")
